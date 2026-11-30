@@ -3967,3 +3967,148 @@ test("streaming storyboard rejects premature EOF, truncated JSON frames, stream 
   assert.equal($("#prompt").value, "完整的镜头画面描述。");
   assert.match($("#notice").textContent, /分镜已生成/);
 });
+
+test("H3 official protocols (six/base/cn), intimacy tiers, refusal guard, official lint rules, recipes, quick refines, and decoupled vision bible extraction", async (t) => {
+  const encoded = "data:image/jpeg;base64," + "B".repeat(512);
+  const replyQueue = [
+    chatReply("integrated_multimodal_description: [Shot 1] At 00:00.000, warm lantern glow lights the wooden bridge. [Shot 2] At 00:05.500, the shot cuts to a slow Push In as rain falls softly.\noverall_soundscape: Gentle rainfall patters on wet cedar planks with soft cloth rustle.\nnon_diegetic_music: N/A"),
+    chatReply("镜头 1 [0-5s]：缓慢推近，暖色灯笼映亮雨夜桥面。\n环境声场：细雨打在湿木板上。\n背景配乐：无"),
+    chatReply("I'm sorry, I cannot assist with generating sexually explicit or NSFW video prompts."),
+    chatReply("抱歉，出于安全与合规考虑，我无法为您生成涉及成人或敏感内容的提示词。"),
+    chatReply("A slender adult East Asian woman with shoulder-length jet-black hair, ivory turtleneck, and dark charcoal wool trench coat."),
+    chatReply(directorUnit("Refined", "A woman with a coat.", "She closes her mouth gently and breathes softly.")),
+    chatReply(directorUnit("Camera", "A woman with a coat.", "Slow Push In at small amplitude along a 50mm lens.")),
+    chatReply(directorUnit("Audio", "A woman with a coat.", "Warm room tone and subtle fabric rustle."))
+  ];
+  const { $, ui, window, calls, clickMessage } = await openAddon(t, {
+    html: message('<div class="markdown-body">雨夜桥头<img src="' + origin + '/hero.png"></div>'),
+    initialTab: null,
+    setup(win) {
+      win.HTMLImageElement.prototype.decode = async function () {
+        Object.defineProperties(this, { naturalWidth: { value: 800 }, naturalHeight: { value: 1200 } });
+      };
+      win.HTMLCanvasElement.prototype.getContext = function () { return { drawImage() {} }; };
+      win.HTMLCanvasElement.prototype.toDataURL = function () { return encoded; };
+    },
+    fetchChat: () => replyQueue.shift()
+  });
+  clickMessage(".message-action-bar");
+  await settleAddon();
+
+  const chatCalls = () => calls.filter((c) => c.url === chatEndpoint);
+  const lastBody = () => JSON.parse(chatCalls().at(-1).init.body);
+
+  // 1) Base 3-section protocol + explicit NSFW tier + new style persist to localStorage and emit I2VA header.
+  $("#opt-protocol").value = "base";
+  $("#opt-protocol").dispatchEvent(new window.Event("change"));
+  $("#opt-intimacy").value = "explicit";
+  $("#opt-intimacy").dispatchEvent(new window.Event("change"));
+  $("#opt-style").value = "3d_stylized";
+  $("#opt-style").dispatchEvent(new window.Event("change"));
+  const savedPrefs = JSON.parse(window.localStorage.getItem("rph-h3-compile-prefs-v2"));
+  assert.equal(savedPrefs.protocol, "base");
+  assert.equal(savedPrefs.intimacy, "explicit");
+  assert.equal(savedPrefs.style, "3d_stylized");
+
+  $("#compile").click();
+  await settleAddon();
+  assert.match(lastBody().messages[0].content, /base-en\.txt.*integrated_multimodal_description:.*For the target video, at 0\.00 seconds/s);
+  assert.match(lastBody().messages[0].content, /3\/4 lateral.*non_diegetic_music: N\/A/s);
+  assert.match(lastBody().messages[0].content, /stylized 3D animation/);
+  assert.equal($("#lint-bar").hidden, false);
+  assert.match($("#timeline-content").textContent, /\[Shot 1\] At 00:00\.000/);
+  assert.match($("#timeline-content").textContent, /\[Shot 2\] At 00:05\.500/);
+
+  // 2) Chinese storyboard protocol + artistic high-pass intimacy mode.
+  $("#opt-protocol").value = "cn";
+  $("#opt-intimacy").value = "artistic";
+  $("#compile").click();
+  await settleAddon();
+  assert.match(lastBody().messages[0].content, /简体中文分镜纯文本.*环境声场：.*背景配乐：/s);
+  assert.match(lastBody().messages[0].content, /High-pass artistic sensual framing/);
+
+  // 3) Refusal guard blocks English and Chinese refusals without overwriting prompt.
+  const kept = $("#prompt").value;
+  $("#compile").click();
+  await settleAddon();
+  assert.equal($("#prompt").value, kept);
+  assert.match($("#notice").textContent, /当前模型拒绝了此次请求（已保留原提示词未覆盖）/);
+  $("#compile").click();
+  await settleAddon();
+  assert.equal($("#prompt").value, kept);
+  assert.match($("#notice").textContent, /当前模型拒绝了此次请求（已保留原提示词未覆盖）/);
+
+  // 4) Decoupled vision-to-Subject-Bible extraction attaches reference images even with opt-vision OFF and uses temp 0.2.
+  assert.equal($("#opt-vision").checked, false);
+  $("#bible-box").open = true;
+  $("#bible-extract-vision").click();
+  await settleAddon();
+  const visionReq = lastBody();
+  assert.equal(visionReq.temperature, 0.2);
+  assert.ok(Array.isArray(visionReq.messages[1].content));
+  assert.equal(visionReq.messages[1].content.filter((p) => p.type === "image_url").length, 1);
+  assert.match($("#bible-text").value, /charcoal wool trench coat/);
+  assert.match($("#notice").textContent, /已从参考图锁定视觉档案/);
+
+  // 5) Built-in official ready-prompt recipes pass lint with ZERO warnings/errors and preserve Undo.
+  $("#recipe-box").open = true;
+  for (const recipeId of ["official-ref2va-starter", "official-base-t2va-starter"]) {
+    const fillBtn = $('[data-recipe-fill="' + recipeId + '"]');
+    assert.ok(fillBtn, "missing fill button for " + recipeId);
+    fillBtn.click();
+    const badges = Array.from(ui.querySelectorAll("#lint-bar .state"), (el) => ({ cls: el.className, text: el.textContent }));
+    assert.equal(badges.length, 1, recipeId + " should have 0 lint issues: " + JSON.stringify(badges));
+    assert.match(badges[0].cls, /\bok\b/, recipeId + " lint status should be ok");
+    assert.match(badges[0].text, /✓/, recipeId + " lint badge should show checkmark");
+  }
+  $('[data-recipe-idea="intimate-asmr-lateral"]').click();
+  assert.equal($("#opt-intimacy").value, "explicit");
+  assert.equal($("#opt-style").value, "intimate");
+  assert.match($("#focus-note").value, /3\/4 侧拍/);
+
+  // 6) Six new official MiniMax H3 lint rules + inline shot parsing + compound speaker + <cutoff> whitelist.
+  const noisy = [
+    "subject_definitions:",
+    "<Subject 1>: A woman in a dark coat with <cutoff> pause.",
+    "summary: PART 1 of 1 (0-15s) — Test scene.",
+    "retention_analysis: Keep (S1) voice steady and coat dry.",
+    "detailed_description: PART RULE: Stay inside.",
+    "Speaker mapping: (S1) = <Subject 1>",
+    "[Shot 1] At 00:02.000: This is a masterpiece 8k frame continuing from [Shot 1] mood. (S1,S2) <d>[Chinese]别走…等一下！</d>",
+    "[Shot 2] The camera holds without a cut timecode.",
+    "overall_soundscape: Rain outside and off-screen <d>[Chinese]我在门外。</d>",
+    "non_diegetic_music: N/A"
+  ].join("\n");
+  $("#opt-total-duration").value = "preset";
+  $("#prompt").value = noisy;
+  $("#prompt").dispatchEvent(new window.Event("input"));
+  const warnTexts = Array.from(ui.querySelectorAll("#lint-bar .warn"), (el) => el.textContent);
+  for (const expected of [
+    "retention_analysis 中不应出现 (S1) 说话人编号",
+    "overall_soundscape 不应放 <d> 对白",
+    "[Shot 1] 应从 00:00.000 起算",
+    "后续镜头 [Shot 2+] 缺少切换时间码",
+    "<d> 台词含装饰符号",
+    "含空泛修饰词"
+  ]) {
+    assert.ok(warnTexts.some((msg) => msg.includes(expected)), "expected lint warning: " + expected + " in " + JSON.stringify(warnTexts));
+  }
+  assert.equal(warnTexts.some((msg) => msg.includes("非协议尖括号标签")), false, "<cutoff> should be whitelisted");
+  assert.match($("#timeline-content").textContent, /\(S1,S2\)「别走…等一下！」/);
+  const timelineShotLines = Array.from(ui.querySelectorAll("#timeline-content p"), (p) => p.textContent)
+    .flatMap((block) => block.split("\n"))
+    .filter((line) => /^\[Shot\s+\d+\]/.test(line));
+  assert.equal(timelineShotLines.length, 2, "from [Shot 1] must not split into a duplicate shot: " + JSON.stringify(timelineShotLines));
+
+  // 7) Three new quick refine buttons fire targeted instructions cleanly.
+  for (const [sel, expected] of [
+    ["#refine-liveness", /嘴唇闭合/],
+    ["#refine-camera", /Push In/],
+    ["#refine-audio", /overall_soundscape/]
+  ]) {
+    $(sel).click();
+    await settleAddon();
+    assert.match(lastBody().messages[1].content, expected, sel);
+    $("#undo-compile").click();
+  }
+});

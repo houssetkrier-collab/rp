@@ -223,7 +223,7 @@ check((await call('/api/rp-storage', {}, false)).status === 401, 'storage overvi
 check((await call('/api/rp-storage', { method: 'POST' })).status === 405, 'storage overview is GET only');
 await bucket.put('rp-h3/jobs/1/video.mp4', 'video');
 await bucket.put('rp-h3/jobs/1/meta.json', '{}');
-await bucket.put('rp-h3/jobs/01/video.mp4', 'extra');
+await bucket.put('rp-h3/jobs/0.1/video.mp4', 'extra');
 await bucket.put('unrelated', 'outside the scanned prefixes');
 const imageKey = 'rp-images/characters/test/' + 'a'.repeat(64);
 await bucket.put(imageKey, new Uint8Array([1, 2, 3]), { httpMetadata: { contentType: 'image/png' } });

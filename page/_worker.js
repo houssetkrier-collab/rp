@@ -31,7 +31,7 @@ const hash = async text => Array.from(new Uint8Array(await crypto.subtle.digest(
 const authorized = (request, env) => !env.RP_SYNC_PASSWORD || request.headers.get('x-rp-sync-password') === env.RP_SYNC_PASSWORD;
 const background = (ctx, promise) => ctx.waitUntil(Promise.resolve(promise).catch(() => {}));
 function state(env) {
-    if (!stateByEnv.has(env)) stateByEnv.set(env, { config: null, adapter: null, models: new Map(), h3Presets: new Map(), configSaved: null, adapterSaved: null, storage: null });
+    if (!stateByEnv.has(env)) stateByEnv.set(env, { config: null, adapter: null, models: new Map(), h3Presets: new Map(), h3Persisting: new Set(), h3ArchiveErrors: new Map(), configSaved: null, adapterSaved: null, storage: null });
     return stateByEnv.get(env);
 }
 async function read(message, limit, text = false) {
@@ -409,7 +409,7 @@ async function scanStorage(bucket) {
     for (const [name, prefix, counted] of [
         ['sync', 'rp-sync/v2/', key => key.startsWith(PACKS)],
         ['images', 'rp-images/', key => key.startsWith(IMAGE)],
-        ['videos', H3_JOBS, key => /^rp-h3\/jobs\/[1-9]\d*\/video\.mp4$/.test(key)]
+        ['videos', H3_JOBS, key => /^rp-h3\/jobs\/[A-Za-z0-9_-]{1,64}\/video\.mp4$/.test(key)]
     ]) {
         let bytes = 0, count = 0, cursor;
         for (let i = 0; i < 8; i++) {
@@ -922,11 +922,13 @@ const PREFERRED_PRESET_META = {
 class H3ApiError extends Error {
     status;
     code;
-    constructor(status, code, message){
+    extra;
+    constructor(status, code, message, extra){
         super(message);
         this.name = "H3ApiError";
         this.status = status;
         this.code = code;
+        this.extra = extra;
     }
 }
 function normalizeH3BaseUrl(raw) {
@@ -995,7 +997,8 @@ function normalizeH3Presets(rawList) {
             width: typeof raw.width === "number" ? raw.width : typeof raw.canvas_width === "number" ? raw.canvas_width : fallback?.width,
             height: typeof raw.height === "number" ? raw.height : typeof raw.canvas_height === "number" ? raw.canvas_height : fallback?.height,
             available: typeof raw.available === "boolean" ? raw.available : true,
-            description: preferred?.description ?? fallback?.description ?? `${name}（${family}）`
+            // 没有现成说明的档位，用视频服务自带的说明（note），都没有才显示内部名字。
+            description: preferred?.description ?? fallback?.description ?? ((typeof raw.note === "string" && raw.note.trim()) || `${name}（${family}）`)
         });
     }
     if (items.length === 0) return H3_DEFAULT_PRESETS;
@@ -1219,8 +1222,15 @@ async function createH3Job(baseUrl, cardCode, payload, idempotencyKey) {
         replayed: data.replayed === true
     };
 }
+// 任务号早先是整数，现在是一串字母数字：统一当字符串。它会拼进请求地址和 R2 的键，只认这些字符。
+function normalizeJobId(value) {
+    if (Number.isSafeInteger(value) && value > 0) return String(value);
+    return typeof value === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(value) ? value : "";
+}
 function normalizeJob(job, expectedId) {
-    if (!job || !Number.isSafeInteger(job.id) || job.id <= 0 || expectedId !== undefined && job.id !== expectedId || ![
+    const id = normalizeJobId(job?.id);
+    const expected = expectedId === undefined ? undefined : normalizeJobId(expectedId);
+    if (!id || expected !== undefined && id !== expected || ![
         "pending",
         "running",
         "done",
@@ -1232,7 +1242,7 @@ function normalizeJob(job, expectedId) {
     const string = (value)=>typeof value === "string" ? value : "";
     const number = (value)=>typeof value === "number" && Number.isFinite(value) ? value : null;
     return {
-        id: job.id,
+        id,
         status: job.status,
         preset: string(job.preset),
         workflow_id: string(job.workflow_id),
@@ -1260,6 +1270,29 @@ async function getH3Job(baseUrl, cardCode, h3JobId) {
     });
     const data = await readJsonOrThrow(response);
     return normalizeJob(data.job, h3JobId);
+}
+async function findH3JobByRequestId(baseUrl, cardCode, clientRequestId) {
+    const response = await fetch(apiUrl(baseUrl, "/jobs"), {
+        headers: authHeaders(cardCode),
+        redirect: "manual",
+        signal: AbortSignal.timeout(15_000)
+    });
+    if ([404, 405, 501].includes(response.status)) {
+        await response.body?.cancel().catch(() => undefined);
+        return { supported: false, job: null };
+    }
+    const data = await readJsonOrThrow(response);
+    const rawList = Array.isArray(data) ? data : Array.isArray(data?.jobs) ? data.jobs : Array.isArray(data?.items) ? data.items : null;
+    if (!rawList) return { supported: false, job: null };
+    for (const raw of rawList) {
+        try {
+            const normalized = normalizeJob(raw);
+            if (normalized.client_request_id === clientRequestId) {
+                return { supported: true, job: normalized };
+            }
+        } catch {}
+    }
+    return { supported: true, job: null };
 }
 async function cancelH3Job(baseUrl, cardCode, h3JobId) {
     const response = await fetch(apiUrl(baseUrl, `/jobs/${h3JobId}/cancel`), {
@@ -1595,10 +1628,66 @@ async function readH3Meta(bucket, id) {
     if (!obj) return null;
     try {
         const meta = await readJson(obj, 65536);
-        return meta?.h3JobId === id ? meta : null;
+        // 老归档里的 h3JobId 是数字，读出来一律换成字符串。
+        return normalizeJobId(meta?.h3JobId) === id ? { ...meta, h3JobId: id } : null;
     } catch {
         return null;
     }
+}
+
+async function h3AccountScope(baseUrl, cardCode) {
+    if (!baseUrl || !cardCode) return '';
+    let normalized;
+    try { normalized = normalizeH3BaseUrl(baseUrl); } catch { return ''; }
+    return (await hash(normalized + '\0' + cardCode)).slice(0, 24);
+}
+
+function cleanH3AccountScope(value) {
+    return typeof value === 'string' && /^[0-9a-f]{24}$/.test(value) ? value : '';
+}
+
+function assertH3JobAccount(storedScope, expectedScope, currentScope) {
+    const jobScope = cleanH3AccountScope(storedScope) || cleanH3AccountScope(expectedScope);
+    if (jobScope && currentScope && jobScope !== currentScope) {
+        throw new H3ApiError(409, 'h3_account_mismatch', '该任务属于其他 H3 接口或卡密，请切回原配置后再操作');
+    }
+}
+
+async function recordH3ArchiveError(env, id, error) {
+    const entry = {
+        message: error instanceof H3ApiError ? error.message : 'R2 归档失败，请稍后重试',
+        code: error instanceof H3ApiError ? error.code : 'archive_failed',
+        status: error instanceof H3ApiError ? error.status : 502,
+        at: Date.now()
+    };
+    const errors = state(env).h3ArchiveErrors;
+    if (errors.size >= 64 && !errors.has(id)) errors.delete(errors.keys().next().value);
+    errors.set(id, entry);
+    const bucket = env.RP_SYNC_R2;
+    if (bucket && !(await isH3Deleted(bucket, id).catch(() => true))) {
+        try {
+            const existing = await readH3Context(bucket, id) || {};
+            await bucket.put(h3Keys(id).ctx, JSON.stringify({ ...existing, archiveError: entry }), {
+                httpMetadata: { contentType: 'application/json; charset=utf-8' }
+            });
+            state(env).storage = null;
+        } catch {}
+    }
+}
+
+function readH3ArchiveError(env, id, storedCtx = null) {
+    const errors = state(env).h3ArchiveErrors;
+    const mem = errors.get(id);
+    if (mem) {
+        if (Date.now() - mem.at <= 10 * 60 * 1000) return mem;
+        errors.delete(id);
+    }
+    const persisted = storedCtx?.archiveError;
+    if (persisted && typeof persisted.message === 'string' && Number.isFinite(persisted.at) &&
+        Date.now() - persisted.at <= 10 * 60 * 1000) {
+        return persisted;
+    }
+    return null;
 }
 
 async function readH3Context(bucket, id) {
@@ -1723,14 +1812,19 @@ function serializeH3Meta(meta, maxBytes = 65536) {
     return JSON.stringify(meta);
 }
 
-async function persistH3Job(env, baseUrl, cardCode, job, extraCharacter = '', extraInput = null) {
+async function persistH3Job(env, baseUrl, cardCode, job, extraCharacter = '', extraInput = null, accountScope = '') {
     const bucket = env.RP_SYNC_R2;
     const { id } = job;
     const keys = h3Keys(id);
     if (await isH3Deleted(bucket, id)) throw h3Deleted();
+    const persisting = state(env).h3Persisting;
+    persisting.add(id);
     try {
         const saved = await readH3Meta(bucket, id);
-        if (saved) return saved;
+        if (saved) {
+            state(env).h3ArchiveErrors.delete(id);
+            return saved;
+        }
         if (!(await bucket.head(keys.video))?.size) {
             const video = await fetchH3Media(baseUrl, cardCode, id, 'video', true);
             await putH3Media(bucket, keys.video, video, 'video', H3_VIDEO_LIMIT);
@@ -1756,6 +1850,7 @@ async function persistH3Job(env, baseUrl, cardCode, job, extraCharacter = '', ex
         const storedCtx = await readH3Context(bucket, id);
         const characterName = cleanH3Character(extraCharacter || storedCtx?.characterName || '');
         const input = sanitizeH3JobInput(storedCtx?.input) || sanitizeH3JobInput(extraInput) || null;
+        const storedScope = cleanH3AccountScope(storedCtx?.accountScope) || cleanH3AccountScope(accountScope) || await h3AccountScope(baseUrl, cardCode);
         const workflowId = String(job.workflow_id || input?.workflow_id || '').slice(0, 256);
         const samplerSteps = job.sampler_steps ?? input?.sampler_steps ?? null;
         const interpolate = typeof job.interpolate === 'boolean' ? job.interpolate
@@ -1772,6 +1867,7 @@ async function persistH3Job(env, baseUrl, cardCode, job, extraCharacter = '', ex
             ...(samplerSteps !== null ? { samplerSteps } : {}),
             ...(interpolate !== null ? { interpolate } : {}),
             ...(input ? { input } : {}),
+            ...(storedScope ? { accountScope: storedScope } : {}),
             hasPoster,
             videoKey: keys.video,
             videoBytes: (await bucket.head(keys.video))?.size ?? null,
@@ -1784,12 +1880,20 @@ async function persistH3Job(env, baseUrl, cardCode, job, extraCharacter = '', ex
             onlyIf: { etagDoesNotMatch: '*' }
         });
         if (written) state(env).storage = null;
+        state(env).h3ArchiveErrors.delete(id);
         return written ? meta : (await readH3Meta(bucket, id)) ?? meta;
+    } catch (error) {
+        if (!(error instanceof H3ApiError && error.code === 'job_deleted')) {
+            await recordH3ArchiveError(env, id, error);
+        }
+        throw error;
     } finally {
+        persisting.delete(id);
         // 其他 isolate 也可能在删除之后才写完。保留墓碑并回收迟到的写入。
         if (await isH3Deleted(bucket, id)) {
             await bucket.delete([keys.video, keys.poster, keys.meta, keys.ctx]);
             state(env).storage = null;
+            state(env).h3ArchiveErrors.delete(id);
             throw h3Deleted();
         }
     }
@@ -1800,49 +1904,137 @@ async function deleteH3JobFromR2(env, id) {
     const keys = h3Keys(id);
     await bucket.put(keys.deleted, '1');
     try { await bucket.delete([keys.video, keys.poster, keys.meta, keys.ctx]); }
-    finally { state(env).storage = null; }
+    finally {
+        state(env).storage = null;
+        state(env).h3ArchiveErrors.delete(id);
+    }
 }
 
-async function deleteH3JobEverywhere(env, base, card, id) {
+async function deleteH3JobEverywhere(env, base, card, id, { currentScope = '', expectedScope = '' } = {}) {
     const bucket = env.RP_SYNC_R2;
-    if (bucket) await deleteH3JobFromR2(env, id);
-    if ((base && card) || !bucket) {
-        try {
-            await deleteH3Job(base, requireH3Card(card), id);
-        } catch (error) {
-            if (!(bucket && error instanceof H3ApiError && error.code === 'h3_auth_failed')) throw error;
-        }
+    const keys = h3Keys(id);
+    let hasR2Archive = false;
+    let alreadyDeleted = false;
+    let storedScope = '';
+    if (bucket) {
+        const [meta, ctxObj, videoHead, posterHead, deletedHead] = await Promise.all([
+            readH3Meta(bucket, id),
+            readH3Context(bucket, id),
+            bucket.head(keys.video),
+            bucket.head(keys.poster),
+            bucket.head(keys.deleted)
+        ]);
+        hasR2Archive = Boolean(meta || videoHead || posterHead);
+        alreadyDeleted = Boolean(deletedHead);
+        storedScope = cleanH3AccountScope(meta?.accountScope) || cleanH3AccountScope(ctxObj?.accountScope);
     }
+    const inFlightPersist = state(env).h3Persisting.has(id);
+    const hasR2State = hasR2Archive || inFlightPersist;
+    const jobScope = storedScope || cleanH3AccountScope(expectedScope);
+    const accountMismatch = Boolean(jobScope && currentScope && jobScope !== currentScope);
+    const shouldCallUpstream = Boolean(((base && card) || !bucket) && !accountMismatch);
+
+    if (accountMismatch) {
+        if (bucket && hasR2State) {
+            await deleteH3JobFromR2(env, id);
+            return {
+                deleted: true,
+                r2Deleted: true,
+                upstreamDeleted: false,
+                upstreamSkipped: 'account_mismatch',
+                warning: '已删除 R2 归档；该任务属于其他 H3 接口或卡密，未操作上游任务'
+            };
+        }
+        throw new H3ApiError(409, 'h3_account_mismatch', '该任务属于其他 H3 接口或卡密，请切回原配置后再删除上游任务', {
+            r2Deleted: false,
+            upstreamDeleted: false
+        });
+    }
+
+    if (bucket && (hasR2State || alreadyDeleted)) {
+        if (hasR2State) await deleteH3JobFromR2(env, id);
+        if (shouldCallUpstream) {
+            try {
+                await deleteH3Job(base, requireH3Card(card), id);
+                return { deleted: true, r2Deleted: true, upstreamDeleted: true };
+            } catch (error) {
+                if (hasR2Archive && error instanceof H3ApiError && error.code === 'h3_auth_failed') {
+                    return {
+                        deleted: true,
+                        r2Deleted: true,
+                        upstreamDeleted: false,
+                        warning: '已删除 R2 归档，但当前 H3 卡密鉴权失败，未同步删除上游任务'
+                    };
+                }
+                const status = error instanceof H3ApiError ? error.status : 502;
+                const code = error instanceof H3ApiError ? error.code : 'upstream_delete_failed';
+                const message = error instanceof H3ApiError ? error.message : '上游任务删除失败，请稍后重试';
+                throw new H3ApiError(status, code, message, { r2Deleted: true, upstreamDeleted: false, partial: true });
+            }
+        }
+        return {
+            deleted: true,
+            r2Deleted: true,
+            upstreamDeleted: false,
+            ...(hasR2Archive ? { warning: '已删除 R2 归档；当前未配置 H3 接口或卡密，未操作上游任务' } : {})
+        };
+    }
+
+    // 尚未归档至 R2 的纯上游任务：必须先成功删除上游，严禁在未配置凭据或上游失败时写入 R2 墓碑。
+    if (!shouldCallUpstream) {
+        if (jobScope) {
+            throw new H3ApiError(409, 'h3_account_mismatch', '当前未配置原任务的 H3 接口或卡密，无法删除上游任务', {
+                r2Deleted: false,
+                upstreamDeleted: false
+            });
+        }
+        throw new H3ApiError(503, 'card_not_configured', 'H3 服务尚未配置，无法删除上游任务', {
+            r2Deleted: false,
+            upstreamDeleted: false
+        });
+    }
+    try {
+        await deleteH3Job(base, requireH3Card(card), id);
+    } catch (error) {
+        if (error instanceof H3ApiError) {
+            throw new H3ApiError(error.status, error.code, error.message, { r2Deleted: false, upstreamDeleted: false });
+        }
+        throw new H3ApiError(502, 'upstream_delete_failed', '上游任务删除失败，请稍后重试', { r2Deleted: false, upstreamDeleted: false });
+    }
+    if (bucket) await deleteH3JobFromR2(env, id);
+    return { deleted: true, r2Deleted: Boolean(bucket), upstreamDeleted: true };
 }
 
 async function listH3Library(bucket, options = {}) {
     const limit = Math.min(30, Math.max(1, Number.isSafeInteger(options.limit) ? options.limit : 20));
-    const afterCursor = Number.isSafeInteger(options.cursor) && options.cursor > 0 ? options.cursor : null;
+    // 任务号比不出先后：按 meta.json 存进 R2 的时间从新到旧排。游标是上一页最后一条的「时间.任务号」，那条被删了也能接着往后翻。
+    const cursor = /^(\d{1,15})\.([A-Za-z0-9_-]{1,64})$/.exec(options.cursor || '');
+    const newestFirst = (aTime, aId, bTime, bId) => bTime - aTime || (aId < bId ? 1 : aId > bId ? -1 : 0);
     const characterFilter = cleanH3Character(options.character || '');
     const q = String(options.q || '').trim().toLowerCase();
     const mask = typeof options.redact === 'function' ? options.redact : value => value;
-    const metaIds = new Set();
+    const metaTimes = new Map();
     const deletedIds = new Set();
     const videoSizes = new Map();
     let listCursor, totalsTruncated = false;
     for (let page = 0; page < 10; page++) {
         const listed = await list(bucket, H3_JOBS, listCursor, 1000);
         for (const object of listed.objects) {
-            const match = /^rp-h3\/jobs\/([1-9]\d*)\/(meta\.json|deleted|video\.mp4)$/.exec(object.key);
+            const match = /^rp-h3\/jobs\/([A-Za-z0-9_-]{1,64})\/(meta\.json|deleted|video\.mp4)$/.exec(object.key);
             if (!match) continue;
-            const id = Number(match[1]);
-            if (!Number.isSafeInteger(id)) continue;
+            const id = match[1];
             if (match[2] === 'deleted') deletedIds.add(id);
             else if (match[2] === 'video.mp4') videoSizes.set(id, object.size);
-            else if (object.size) metaIds.add(id);
+            else if (object.size) metaTimes.set(id, object.uploaded?.getTime() || 0);
         }
         if (!listed.truncated || !listed.cursor) { listCursor = null; break; }
         listCursor = listed.cursor;
         if (page === 9) totalsTruncated = true;
     }
-    const allIds = [...metaIds].filter(id => !deletedIds.has(id)).sort((a, b) => b - a);
+    const allIds = [...metaTimes.keys()].filter(id => !deletedIds.has(id))
+        .sort((a, b) => newestFirst(metaTimes.get(a), a, metaTimes.get(b), b));
     const totalVideoBytes = allIds.reduce((sum, id) => sum + (videoSizes.get(id) || 0), 0);
-    const eligible = afterCursor ? allIds.filter(id => id < afterCursor) : allIds;
+    const eligible = cursor ? allIds.filter(id => newestFirst(Number(cursor[1]), cursor[2], metaTimes.get(id), id) < 0) : allIds;
     let items, lastScannedId;
     if (!characterFilter && !q) {
         const pageIds = eligible.slice(0, limit);
@@ -1867,15 +2059,15 @@ async function listH3Library(bucket, options = {}) {
             }
         }
     }
-    const hasMore = Boolean(lastScannedId && eligible.some(id => id < lastScannedId));
+    const hasMore = Boolean(lastScannedId && eligible.at(-1) !== lastScannedId);
     return {
-        items: items.map(meta => ({ ...meta, videoBytes: videoSizes.get(meta.h3JobId) ?? meta.videoBytes ?? null })),
+        items: items.map(meta => ({ ...meta, videoBytes: videoSizes.get(meta.h3JobId) ?? meta.videoBytes ?? null, archivedAt: metaTimes.get(meta.h3JobId) })),
         totalCount: allIds.length,
         totalVideoBytes,
         totalsTruncated,
         characters: [...new Set(items.map(meta => cleanH3Character(meta.characterName)).filter(Boolean))].sort(),
         hasMore,
-        nextCursor: hasMore ? lastScannedId : null
+        nextCursor: hasMore ? metaTimes.get(lastScannedId) + '.' + lastScannedId : null
     };
 }
 
@@ -2108,7 +2300,7 @@ async function uploadH3Reference(request, base, card, origin) {
     throw new H3ApiError(415, 'unsupported_content_type', '请使用 multipart/form-data 或 application/json');
 }
 
-function h3JobDetails(job, meta) {
+function h3JobDetails(job, meta, extra = null) {
     if (meta) {
         job = {
             ...job,
@@ -2130,40 +2322,46 @@ function h3JobDetails(job, meta) {
         };
     }
     const mediaUrl = '/__h3/media/' + job.id;
+    const accountScope = cleanH3AccountScope(meta?.accountScope) || cleanH3AccountScope(extra?.accountScope);
     return {
         job, storage: meta ? 'r2' : 'upstream', persisted: Boolean(meta),
         characterName: meta?.characterName || job.character_name || '',
         ...(meta?.input ? { input: meta.input } : {}),
+        ...(accountScope ? { accountScope } : {}),
+        ...(extra?.archiveError ? { archiveError: extra.archiveError, ...(extra.archiveErrorCode ? { archiveErrorCode: extra.archiveErrorCode } : {}) } : {}),
         videoUrl: job.has_video ? mediaUrl + '?kind=video' : null,
         downloadUrl: job.has_video ? mediaUrl + '?kind=video&download=1' : null,
         posterUrl: job.has_poster ? mediaUrl + '?kind=poster' : null
     };
 }
 
-async function h3ReadJob(env, ctx, base, card, id) {
+async function h3ReadJob(env, ctx, base, card, id, { currentScope = '', expectedScope = '' } = {}) {
     const bucket = env.RP_SYNC_R2;
     if (bucket && await isH3Deleted(bucket, id)) throw h3Deleted();
     const meta = bucket ? await readH3Meta(bucket, id) : null;
-    let job;
-    try {
-        job = await getH3Job(base, requireH3Card(card), id);
-    } catch (error) {
-        // H3 在三天后清理任务，R2 中已归档的成片仍可播放。
-        if (meta && (!base || !card || error instanceof H3ApiError && error.status === 404)) {
-            return h3JobDetails(normalizeJob({ id, status: 'done' }), meta);
-        }
-        throw error;
+    // 已在 R2 完整归档的成片直接读 R2，切换 H3 接口/卡密、原卡密失效或上游清理均不影响查看播放。
+    if (meta) return h3JobDetails(normalizeJob({ id, status: 'done' }), meta);
+    const storedCtx = bucket ? await readH3Context(bucket, id) : null;
+    assertH3JobAccount(storedCtx?.accountScope, expectedScope, currentScope);
+    const job = await getH3Job(base, requireH3Card(card), id);
+    if (bucket && job.status === 'done' && job.has_video && !state(env).h3Persisting.has(id)) {
+        background(ctx, persistH3Job(env, base, card, job, '', null, currentScope));
     }
-    if (bucket && !meta && job.status === 'done' && job.has_video) {
-        background(ctx, persistH3Job(env, base, card, job));
-    }
-    return h3JobDetails(job, meta);
+    const err = bucket && job.status === 'done' && job.has_video ? readH3ArchiveError(env, id, storedCtx) : null;
+    return h3JobDetails(job, null, {
+        accountScope: currentScope,
+        ...(err ? { archiveError: err.message, archiveErrorCode: err.code } : {})
+    });
 }
 
-async function h3ReadMedia(request, bucket, base, card, id, kind, download, redact) {
+async function h3ReadMedia(request, bucket, base, card, id, kind, download, redact, { currentScope = '', expectedScope = '' } = {}) {
     if (bucket) {
         const stored = await serveH3R2Media(request, bucket, id, kind, download);
         if (stored) return stored;
+        const storedCtx = await readH3Context(bucket, id);
+        assertH3JobAccount(storedCtx?.accountScope, expectedScope, currentScope);
+    } else if (expectedScope) {
+        assertH3JobAccount('', expectedScope, currentScope);
     }
     const response = await fetchH3Media(base, requireH3Card(card), id, kind, download,
         request.method === 'GET' ? request.headers.get('range') : null, request.method, request.headers.get('if-range'));
@@ -2240,7 +2438,9 @@ async function h3(request, env, ctx, url) {
         const body = method === 'HEAD' ? null : JSON.stringify(value, (_, item) => typeof item === 'string' ? redact(item) : item);
         return new Response(body, { status, headers });
     };
-    const errorReply = (status, code, message) => reply({ error: { code, message } }, status);
+    const errorReply = (status, code, message, extra) => reply({
+        error: { code, message, ...(extra && typeof extra === 'object' ? extra : {}) }
+    }, status);
     try {
         const from = request.headers.get('origin');
         const fetchSite = request.headers.get('sec-fetch-site')?.toLowerCase() || '';
@@ -2261,6 +2461,7 @@ async function h3(request, env, ctx, url) {
             const hasCustomBase = Boolean(cookieBase && cookieBase !== serverBase);
             const statusCard = hasCustomBase ? cookieCard : (cookieCard || envCard);
             const statusSource = cookieCard ? 'local' : (!hasCustomBase && serverBase && envCard) ? 'server' : 'none';
+            const accountScope = authed ? await h3AccountScope(activeBase, statusCard) : '';
             return reply({
                 authRequired: Boolean(h3Pass),
                 authenticated: authed,
@@ -2269,6 +2470,7 @@ async function h3(request, env, ctx, url) {
                 baseUrl: authed ? activeBase : '',
                 defaultBaseUrl: authed ? serverBase : '',
                 serverCardConfigured: Boolean(serverBase && envCard),
+                accountScope,
                 r2Enabled: Boolean(bucket),
                 addonVersion: H3_ADDON_VERSION
             });
@@ -2331,13 +2533,15 @@ async function h3(request, env, ctx, url) {
             const clearAll = method === 'DELETE' || body.clear === true ||
                 (body.cardCode === '' && (body.baseUrl === undefined || body.baseUrl === ''));
             if (clearAll) {
+                const accountScope = await h3AccountScope(defaultBaseUrl, envCard);
                 return reply({
                     ok: true,
                     cardConfigured: Boolean(defaultBaseUrl && envCard),
                     cardSource: (defaultBaseUrl && envCard) ? 'server' : 'none',
                     baseUrl: defaultBaseUrl,
                     defaultBaseUrl,
-                    serverCardConfigured: Boolean(defaultBaseUrl && envCard)
+                    serverCardConfigured: Boolean(defaultBaseUrl && envCard),
+                    accountScope
                 }, 200, [h3CardCookie('', secure), h3BaseCookie('', secure)]);
             }
             if (body.cardCode !== undefined && typeof body.cardCode !== 'string') {
@@ -2374,6 +2578,7 @@ async function h3(request, env, ctx, url) {
             const cookies = [];
             if (nextCard) cookies.push(h3CardCookie(nextCard, secure));
             cookies.push(h3BaseCookie(validatedBase && validatedBase !== defaultBaseUrl ? validatedBase : '', secure));
+            const accountScope = await h3AccountScope(effectiveBase, effectiveCard);
             return reply({
                 ok: true,
                 cardConfigured: true,
@@ -2381,6 +2586,7 @@ async function h3(request, env, ctx, url) {
                 baseUrl: effectiveBase,
                 defaultBaseUrl,
                 serverCardConfigured: Boolean(envCard),
+                accountScope,
                 presets: verified.presets,
                 source: verified.source
             }, 200, cookies);
@@ -2388,11 +2594,10 @@ async function h3(request, env, ctx, url) {
         if (method === 'GET' && path === '/__h3/api/library') {
             if (!bucket) return reply({ r2Enabled: false, items: [], nextCursor: null, hasMore: false, totalCount: 0, totalVideoBytes: 0, totalsTruncated: false, characters: [] });
             const rawLimit = Number(url.searchParams.get('limit') || 20);
-            const rawCursor = Number(url.searchParams.get('cursor') || 0);
             const character = url.searchParams.get('character') || '';
             const page = await listH3Library(bucket, {
                 limit: Number.isSafeInteger(rawLimit) && rawLimit > 0 ? rawLimit : 20,
-                cursor: Number.isSafeInteger(rawCursor) && rawCursor > 0 ? rawCursor : null,
+                cursor: url.searchParams.get('cursor') || '',
                 character,
                 q: url.searchParams.get('q') || '',
                 redact
@@ -2403,6 +2608,7 @@ async function h3(request, env, ctx, url) {
         const base = cookieBase || defaultBaseUrl;
         const hasCustomBase = base !== defaultBaseUrl;
         const runtimeCard = hasCustomBase ? cookieCard : (cookieCard || envCard);
+        const currentScope = await h3AccountScope(base, runtimeCard);
         redact = h3Redactor(env, runtimeCard);
         if (method === 'GET' && path === '/__h3/api/presets') {
             const fresh = url.searchParams.get('fresh') === '1';
@@ -2410,6 +2616,22 @@ async function h3(request, env, ctx, url) {
         }
         if (method === 'POST' && path === '/__h3/api/uploads') {
             return reply(await uploadH3Reference(request, base, requireH3Card(runtimeCard), origin));
+        }
+        if (method === 'GET' && path === '/__h3/api/jobs') {
+            const clientRequestId = (url.searchParams.get('clientRequestId') || '').trim();
+            if (!clientRequestId || !/^[\x21-\x7E]{1,255}$/.test(clientRequestId)) {
+                return errorReply(400, 'invalid_client_request_id', '查询任务防重复标识无效');
+            }
+            const found = await findH3JobByRequestId(base, requireH3Card(runtimeCard), clientRequestId);
+            if (!found.job) return reply({ supported: found.supported, found: false, job: null });
+            if (bucket && await isH3Deleted(bucket, found.job.id)) {
+                return reply({ supported: true, found: false, deleted: true, job: null });
+            }
+            const meta = bucket ? await readH3Meta(bucket, found.job.id) : null;
+            if (bucket && !meta && found.job.status === 'done' && found.job.has_video && !state(env).h3Persisting.has(found.job.id)) {
+                background(ctx, persistH3Job(env, base, runtimeCard, found.job, '', null, currentScope));
+            }
+            return reply({ supported: true, found: true, ...h3JobDetails(found.job, meta, { accountScope: currentScope }) });
         }
         if (method === 'POST' && path === '/__h3/api/jobs') {
             const body = await readH3Json(request);
@@ -2421,71 +2643,106 @@ async function h3(request, env, ctx, url) {
             const payload = buildH3JobPayload(body);
             const created = await createH3Job(base, requireH3Card(runtimeCard), payload, key || crypto.randomUUID());
             const storedInput = sanitizeH3JobInput(body, payload);
-            if (bucket && (characterName || storedInput)) {
+            const normalizedBase = normalizeH3BaseUrl(base);
+            if (bucket && (characterName || storedInput || currentScope)) {
                 await bucket.put(h3Keys(created.job.id).ctx, JSON.stringify({
                     characterName,
-                    ...(storedInput ? { input: storedInput } : {})
+                    ...(storedInput ? { input: storedInput } : {}),
+                    ...(currentScope ? { accountScope: currentScope, baseUrl: normalizedBase } : {})
                 }), {
                     httpMetadata: { contentType: 'application/json; charset=utf-8' }
                 }).then(() => { state(env).storage = null; }).catch(() => {});
             }
-            return reply({ ...created, characterName, ...(storedInput ? { input: storedInput } : {}) });
+            return reply({
+                ...created,
+                characterName,
+                ...(storedInput ? { input: storedInput } : {}),
+                ...(currentScope ? { accountScope: currentScope, baseUrl: normalizedBase } : {})
+            });
         }
 
         if (method === 'POST' && path === '/__h3/api/jobs/batch-delete') {
             const body = await readH3Json(request);
-            if (!Array.isArray(body.ids) || !body.ids.length || !body.ids.every(id => Number.isSafeInteger(id) && id > 0)) {
+            if (!Array.isArray(body.ids) || !body.ids.length || !body.ids.every(id => normalizeJobId(id))) {
                 return errorReply(400, 'invalid_ids', '请选择有效的任务');
             }
             if (body.ids.length > 12) return errorReply(400, 'invalid_ids', '每次最多删除 12 条任务');
-            const ids = [...new Set(body.ids)];
+            const scopeMap = body.accountScopes && typeof body.accountScopes === 'object' && !Array.isArray(body.accountScopes) ? body.accountScopes : {};
+            const ids = [...new Set(body.ids.map(id => normalizeJobId(id)))];
             const results = await pool(ids, 4, async id => {
                 try {
-                    await deleteH3JobEverywhere(env, base, runtimeCard, id);
-                    return { id };
+                    const outcome = await deleteH3JobEverywhere(env, base, runtimeCard, id, {
+                        currentScope,
+                        expectedScope: cleanH3AccountScope(scopeMap[id])
+                    });
+                    return { id, warning: outcome.warning || '' };
                 } catch (error) {
-                    return { id, error: error instanceof H3ApiError ? error.message : '删除失败，请稍后重试' };
+                    const extra = error instanceof H3ApiError && error.extra && typeof error.extra === 'object' ? error.extra : {};
+                    return {
+                        id,
+                        error: error instanceof H3ApiError ? error.message : '删除失败，请稍后重试',
+                        ...(typeof extra.r2Deleted === 'boolean' ? { r2Deleted: extra.r2Deleted } : {}),
+                        ...(typeof extra.upstreamDeleted === 'boolean' ? { upstreamDeleted: extra.upstreamDeleted } : {}),
+                        ...(extra.partial === true ? { partial: true } : {})
+                    };
                 }
             });
             state(env).storage = null;
-            return reply({ ok: true, deleted: results.filter(item => !item.error).map(item => item.id), failed: results.filter(item => item.error) });
+            const warnings = results.filter(item => !item.error && item.warning).map(({ id, warning }) => ({ id, warning }));
+            return reply({
+                ok: true,
+                deleted: results.filter(item => !item.error).map(item => item.id),
+                failed: results.filter(item => item.error),
+                ...(warnings.length ? { warnings } : {})
+            });
         }
 
-        const jobPath = /^\/__h3\/api\/jobs\/([1-9]\d*)(?:\/(cancel|persist))?$/.exec(path);
-        if (jobPath && Number.isSafeInteger(Number(jobPath[1]))) {
-            const id = Number(jobPath[1]);
+        const jobPath = /^\/__h3\/api\/jobs\/([A-Za-z0-9_-]{1,64})(?:\/(cancel|persist))?$/.exec(path);
+        if (jobPath) {
+            const id = jobPath[1];
             const action = jobPath[2];
-            if (method === 'GET' && !action) return reply(await h3ReadJob(env, ctx, base, runtimeCard, id));
+            const queryScope = cleanH3AccountScope(url.searchParams.get('accountScope') || request.headers.get('x-h3-account-scope') || '');
+            if (method === 'GET' && !action) {
+                return reply(await h3ReadJob(env, ctx, base, runtimeCard, id, { currentScope, expectedScope: queryScope }));
+            }
             if (method === 'POST' && action === 'cancel') {
                 if (bucket && await isH3Deleted(bucket, id)) throw h3Deleted();
-                return reply({ job: await cancelH3Job(base, requireH3Card(runtimeCard), id) });
+                const body = await readH3Json(request).catch(() => ({}));
+                const storedCtx = bucket ? await readH3Context(bucket, id) : null;
+                assertH3JobAccount(storedCtx?.accountScope, body?.accountScope || queryScope, currentScope);
+                return reply({ job: await cancelH3Job(base, requireH3Card(runtimeCard), id), ...(currentScope ? { accountScope: currentScope } : {}) });
             }
             if (method === 'POST' && action === 'persist') {
                 if (!bucket) return errorReply(400, 'r2_disabled', '未绑定 R2 存储桶');
                 if (await isH3Deleted(bucket, id)) throw h3Deleted();
                 const saved = await readH3Meta(bucket, id);
                 if (saved) return reply(h3JobDetails(normalizeJob({ id, status: 'done' }), saved));
+                const body = await readH3Json(request).catch(() => ({}));
+                const storedCtx = await readH3Context(bucket, id);
+                assertH3JobAccount(storedCtx?.accountScope, body?.accountScope || queryScope, currentScope);
                 const job = await getH3Job(base, requireH3Card(runtimeCard), id);
                 if (job.status !== 'done' || !job.has_video) return errorReply(400, 'job_not_ready', '任务尚未生成可保存的成片');
-                const body = await readH3Json(request).catch(() => ({}));
-                return reply(h3JobDetails(job, await persistH3Job(env, base, runtimeCard, job, cleanH3Character(body?.characterName || ''), body?.input || null)));
+                return reply(h3JobDetails(job, await persistH3Job(env, base, runtimeCard, job, cleanH3Character(body?.characterName || ''), body?.input || null, currentScope)));
             }
             if (method === 'DELETE' && !action) {
-                await deleteH3JobEverywhere(env, base, runtimeCard, id);
-                return reply({ deleted: true });
+                const outcome = await deleteH3JobEverywhere(env, base, runtimeCard, id, { currentScope, expectedScope: queryScope });
+                return reply(outcome.warning
+                    ? { deleted: true, r2Deleted: outcome.r2Deleted, upstreamDeleted: outcome.upstreamDeleted, warning: outcome.warning }
+                    : { deleted: true });
             }
         }
 
-        const mediaPath = /^\/__h3\/media\/([1-9]\d*)$/.exec(path);
-        if (mediaPath && Number.isSafeInteger(Number(mediaPath[1])) && (method === 'GET' || method === 'HEAD')) {
+        const mediaPath = /^\/__h3\/media\/([A-Za-z0-9_-]{1,64})$/.exec(path);
+        if (mediaPath && (method === 'GET' || method === 'HEAD')) {
             const kind = url.searchParams.get('kind') ?? 'video';
             if (kind !== 'video' && kind !== 'poster') return errorReply(400, 'invalid_media_kind', '媒体类型无效');
-            return await h3ReadMedia(request, bucket, base, runtimeCard, Number(mediaPath[1]), kind, url.searchParams.get('download') === '1', redact);
+            const queryScope = cleanH3AccountScope(url.searchParams.get('accountScope') || request.headers.get('x-h3-account-scope') || '');
+            return await h3ReadMedia(request, bucket, base, runtimeCard, mediaPath[1], kind, url.searchParams.get('download') === '1', redact, { currentScope, expectedScope: queryScope });
         }
         return errorReply(404, 'not_found', '接口不存在');
     } catch (error) {
         if (error instanceof H3ApiError && error.status >= 400 && error.status <= 599) {
-            return errorReply(error.status, error.code, error.message);
+            return errorReply(error.status, error.code, error.message, error.extra);
         }
         return errorReply(502, 'request_failed', '请求失败，请稍后重试');
     }

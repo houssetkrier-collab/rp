@@ -538,6 +538,7 @@
             <button id="library-tab" type="button" role="tab" aria-controls="library" aria-selected="false" tabindex="-1">成片 <span class="tab-badge" id="tab-badge" hidden></span></button>
           </div>
           <p class="notice" id="notice" role="status" aria-live="polite" hidden></p>
+          <p class="notice error" id="storage-warning" role="alert" hidden></p>
 
           <section id="compose" role="tabpanel" aria-labelledby="compose-tab" style="display:grid;gap:12px;">
             <div class="card" id="conn-box">
@@ -858,6 +859,7 @@
               <button class="btn sm" id="lib-batch-cancel" type="button">取消</button>
             </div>
             <p class="hint" id="lib-stats" hidden></p>
+            <div id="pending-submissions" hidden style="display:grid;gap:8px;"></div>
             <p class="hint" id="empty">这里会显示进行中的任务和已保存的成片。</p>
             <div id="jobs"></div>
             <button class="btn full" id="load-more" type="button" hidden>加载更多成片</button>
@@ -891,6 +893,7 @@
   const STORAGE_KEYS = {
     history: "rph-h3-jobs-v2",
     legacyHistory: "rph-h3-jobs-v1",
+    pendingSubmissions: "rph-h3-pending-submissions-v1",
     presetsCache: "rph-h3-presets-cache-v2",
     prefs: "rph-h3-compile-prefs-v2",
     customAi: "rph-h3-custom-ai-v1",
@@ -916,6 +919,8 @@
   const $ = (selector) => ui.querySelector(selector);
   const dialog = $("dialog");
   const notice = $("#notice");
+  const storageWarningEl = $("#storage-warning");
+  const pendingSubmissionsEl = $("#pending-submissions");
   const connPill = $("#conn-pill");
   const tabBadge = $("#tab-badge");
   const unlockForm = $("#unlock");
@@ -1006,17 +1011,30 @@
   const h3TagRe = /h3video###([\s\S]+?)###/g;
   const active = (job) => job.status === "pending" || job.status === "running";
   const mediaPath = (id) => "/__h3/media/" + id;
+  // 任务号早先是整数，现在是一串字母数字：统一当字符串。它比不出先后，新旧看下单时间。
+  const validJobId = (id) => typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id);
+  const normalizeJobId = (id) => Number.isSafeInteger(id) && id > 0 ? String(id) : (validJobId(id) ? id : "");
+  const normalizeTimeText = (value) => String(value || "").replace("T", " ");
+  const newestFirst = (a, b) => normalizeTimeText(b.createdAt).localeCompare(normalizeTimeText(a.createdAt)) ||
+    String(b.id).localeCompare(String(a.id), undefined, { numeric: true });
   const isSiteLocked = () => Boolean(document?.querySelector?.(".rp-sync-lock:not(.is-leaving)"));
+  const PENDING_SUBMISSION_TTL_MS = 72 * 60 * 60 * 1000;
+  const MAX_PENDING_SUBMISSIONS = 20;
+  const NORMAL_FINISH_REASONS = new Set(["stop", "end_turn", "eos", "complete"]);
+  const TRUNCATED_FINISH_REASONS = new Set(["length", "max_tokens"]);
 
   const localJobs = new Map();
   const libraryJobs = new Map();
   const saveChecks = new Map();
   const rendered = new Map();
   const jobActions = new Set();
-  const pendingUpscales = new Map();
+  const pendingSubmissions = new Map();
+  const pendingActions = new Set();
   const libraryDeletes = new Set();
   const libraryCharacters = new Set();
   const batchIds = new Set();
+  const storageWarnings = { history: "", pending: "" };
+  let reconcileRequest = null;
 
   let status = null;
   let statusRequest = null;
@@ -1077,6 +1095,7 @@
   let submitting = false;
   let draftKey = null;
   let pollTimer = null;
+  let pollDueAt = Infinity;
   let pollController = null;
   let lastLibraryRead = 0;
   let lastTrigger = null;
@@ -1143,6 +1162,45 @@
     notice.classList.toggle("error", isError);
   }
 
+  function renderStorageWarning() {
+    const messages = [storageWarnings.pending, storageWarnings.history].filter(Boolean);
+    storageWarningEl.textContent = messages.join(" ");
+    storageWarningEl.hidden = !messages.length;
+  }
+
+  function setStorageWarning(slot, message) {
+    storageWarnings[slot] = message || "";
+    if (message) console.error("[H3 storage:" + slot + "]", message);
+    renderStorageWarning();
+  }
+
+  const currentAccountScope = () => String(status?.accountScope || "");
+
+  function isJobAccountMismatch(job) {
+    return Boolean(!job?.persisted && job?.accountScope && status &&
+      (status.cardConfigured ? (currentAccountScope() && currentAccountScope() !== job.accountScope) : true));
+  }
+
+  function isPendingAccountMismatch(entry) {
+    return Boolean(entry?.accountScope && status &&
+      (status.cardConfigured ? (currentAccountScope() && currentAccountScope() !== entry.accountScope) : true));
+  }
+
+  function isDefinitiveNonChargeError(error) {
+    if (!error || typeof error !== "object") return false;
+    if (["h3_auth_failed", "card_not_configured", "invalid_h3_config", "invalid_job", "invalid_json", "invalid_idempotency_key"].includes(error.code)) {
+      return true;
+    }
+    return Number.isInteger(error.status) && error.status >= 400 && error.status < 500 &&
+      error.status !== 408 && error.status !== 409 && error.status !== 429;
+  }
+
+  function invalidateUploadedRefs() {
+    for (const list of [references, refVideos, refAudios]) {
+      for (const item of list) delete item.uploaded;
+    }
+  }
+
   function readSitePassword() {
     try {
       const key = (typeof RPCore !== "undefined" && RPCore?.KEYS?.password) || "rp_hub_sync_password_v1";
@@ -1158,11 +1216,15 @@
       const error = new Error(data.error?.message || "请求失败（HTTP " + response.status + "）");
       error.status = response.status;
       error.code = data.error?.code || "";
+      if (data.error && typeof data.error === "object") {
+        if (typeof data.error.r2Deleted === "boolean") error.r2Deleted = data.error.r2Deleted;
+        if (typeof data.error.upstreamDeleted === "boolean") error.upstreamDeleted = data.error.upstreamDeleted;
+        if (data.error.partial === true) error.partial = true;
+      }
       if (error.status === 401 && path !== "/auth" && status) {
         status.authRequired = true;
         status.authenticated = false;
-        clearTimeout(pollTimer);
-        pollController?.abort();
+        stopPolling();
         showAccess();
       }
       throw error;
@@ -1346,18 +1408,29 @@
       const res = await post("/config", { baseUrl, ...(cardCode ? { cardCode } : {}) });
       cardInput.value = "";
       editingConn = false;
+      const prevScope = currentAccountScope();
       status = {
         ...status,
         cardConfigured: Boolean(res.cardConfigured),
         cardSource: res.cardSource,
         baseUrl: res.baseUrl,
         defaultBaseUrl: res.defaultBaseUrl,
-        serverCardConfigured: Boolean(res.serverCardConfigured)
+        serverCardConfigured: Boolean(res.serverCardConfigured),
+        accountScope: res.accountScope ?? ""
       };
+      if (prevScope !== currentAccountScope()) {
+        stopPolling();
+        invalidateUploadedRefs();
+        resetDraftKey();
+      }
       if (res.presets) applyPresets(res.presets, true);
-      pendingUpscales.clear();
       renderConnBox();
       renderComposer();
+      renderLibrary();
+      if (status.authenticated && status.cardConfigured) {
+        void reconcilePendingSubmissions();
+        schedulePoll(0);
+      }
       showNotice("连接验证通过，已保存至当前浏览器。");
     } catch (error) {
       showNotice(error.message, true);
@@ -1374,24 +1447,33 @@
       const res = await request("/config", { method: "DELETE" });
       cardInput.value = "";
       editingConn = false;
+      stopPolling();
       status = {
         ...status,
         cardConfigured: Boolean(res.cardConfigured),
         cardSource: res.cardSource,
         baseUrl: res.baseUrl,
         defaultBaseUrl: res.defaultBaseUrl,
-        serverCardConfigured: Boolean(res.serverCardConfigured)
+        serverCardConfigured: Boolean(res.serverCardConfigured),
+        accountScope: res.accountScope ?? ""
       };
       baseUrlInput.value = res.baseUrl || res.defaultBaseUrl || "";
       allPresets = [];
       presetChoices = [];
       presetInput.replaceChildren();
       try { localStorage.removeItem(STORAGE_KEYS.presetsCache); } catch {}
-      pendingUpscales.clear();
+      invalidateUploadedRefs();
+      resetDraftKey();
       renderConnBox();
       renderComposer();
       renderLibrary();
-      if (status.cardConfigured) void prepareWorkspace();
+      if (status.cardConfigured) {
+        void prepareWorkspace();
+        if (status.authenticated) {
+          void reconcilePendingSubmissions();
+          schedulePoll(0);
+        }
+      }
       showNotice(status.cardConfigured ? "已清除本地配置，当前使用服务端默认配置。" : "已清除本地接口与卡密配置。");
     } catch (error) {
       showNotice(error.message, true);
@@ -1455,6 +1537,7 @@
       }
       showAccess();
       if (status.authenticated) {
+        if (status.cardConfigured) void reconcilePendingSubmissions();
         schedulePoll(0);
         if (dialog.open) void prepareWorkspace();
       }
@@ -1597,30 +1680,376 @@
   });
 
   function loadHistory() {
+    let hadError = "";
     for (const key of [STORAGE_KEYS.history, STORAGE_KEYS.legacyHistory]) {
       try {
-        const history = JSON.parse(localStorage.getItem(key) || "[]");
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        const history = JSON.parse(raw);
         if (Array.isArray(history)) {
           for (const job of history) {
-            if (Number.isSafeInteger(job?.id) && job.id > 0 && !localJobs.has(job.id)) {
-              localJobs.set(job.id, job);
+            // 老记录里的任务号是数字。
+            const id = normalizeJobId(job?.id);
+            if (!id || localJobs.has(id)) continue;
+            const restored = { ...job, id };
+            // 页面重载后允许对非永久性归档失败自动重新补偿一次。
+            if (restored.status === "done" && restored.hasVideo && !restored.persisted && !restored.archivePermanentFail) {
+              restored.archiveAttempts = 0;
             }
+            localJobs.set(id, restored);
           }
         }
-      } catch {}
+      } catch (error) {
+        hadError = error?.message || "数据损坏或存储不可用";
+      }
     }
+    if (hadError) setStorageWarning("history", "读取本地任务历史失败（" + hadError + "），部分旧记录未能恢复。");
+  }
+
+  function compactJobRecord(job, minimal = false) {
+    if (minimal) {
+      return {
+        id: job.id,
+        status: job.status,
+        preset: job.preset || "",
+        characterName: job.characterName || "",
+        createdAt: job.createdAt || "",
+        hasVideo: Boolean(job.hasVideo),
+        hasPoster: Boolean(job.hasPoster),
+        persisted: Boolean(job.persisted),
+        ...(job.accountScope ? { accountScope: job.accountScope } : {}),
+        ...(job.baseUrl ? { baseUrl: job.baseUrl } : {}),
+        ...(job.archiveState ? { archiveState: job.archiveState } : {}),
+        ...(job.archiveError ? { archiveError: job.archiveError } : {}),
+        ...(job.archivePermanentFail ? { archivePermanentFail: true } : {}),
+        ...(job.error ? { error: String(job.error).slice(0, 300) } : {})
+      };
+    }
+    if (!job.persisted) return job;
+    const { input: _droppedInput, ...rest } = job;
+    return {
+      ...rest,
+      prompt: typeof rest.prompt === "string" ? rest.prompt.slice(0, 240) : ""
+    };
   }
 
   function writeHistory() {
-    const items = Array.from(localJobs.values()).sort((a, b) => b.id - a.id);
-    const kept = items.filter(active).concat(items.filter((job) => !active(job)).slice(0, 60));
-    for (const job of localJobs.values()) {
-      if (!kept.includes(job)) localJobs.delete(job.id);
-    }
+    const items = Array.from(localJobs.values()).sort(newestFirst);
+    const priority = (job) => active(job) || (job.status === "done" && job.hasVideo && !job.persisted);
+    const essential = items.filter(priority);
+    const secondary = items.filter((job) => !priority(job)).slice(0, 60);
+    const kept = essential.concat(secondary);
+    const trySave = (list) => {
+      localStorage.setItem(STORAGE_KEYS.history, JSON.stringify(list));
+      try { localStorage.removeItem(STORAGE_KEYS.legacyHistory); } catch {}
+    };
+    const pruneMemory = (savedList) => {
+      const savedIds = new Set(savedList.map((job) => job.id));
+      for (const job of localJobs.values()) {
+        if (!savedIds.has(job.id) && !priority(job)) localJobs.delete(job.id);
+      }
+    };
     try {
-      localStorage.setItem(STORAGE_KEYS.history, JSON.stringify(kept));
-      localStorage.removeItem(STORAGE_KEYS.legacyHistory);
-    } catch {}
+      trySave(kept);
+      pruneMemory(kept);
+      setStorageWarning("history", "");
+      return { ok: true, compacted: false };
+    } catch (firstError) {
+      let lastError = firstError;
+      // 空间不足时先清理可重建缓存并重试完整写入。
+      try {
+        localStorage.removeItem(STORAGE_KEYS.presetsCache);
+        localStorage.removeItem(STORAGE_KEYS.legacyHistory);
+      } catch {}
+      const candidates = [
+        { list: kept, compacted: false },
+        { list: kept.map((job) => compactJobRecord(job, false)), compacted: true },
+        { list: essential.concat(secondary.slice(0, 10).map((job) => compactJobRecord(job, false))), compacted: true },
+        { list: essential.map((job) => compactJobRecord(job, true)), compacted: true }
+      ];
+      for (const candidate of candidates) {
+        try {
+          trySave(candidate.list);
+          if (!candidate.compacted) {
+            pruneMemory(kept);
+            setStorageWarning("history", "");
+          } else {
+            setStorageWarning("history", "浏览器本地存储空间不足，已精简已归档旧任务缓存以优先保住进行中与未归档任务。");
+          }
+          return { ok: true, compacted: candidate.compacted };
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      // 严禁静默忽略：保留内存中的任务状态并持续向用户告警。
+      const detail = lastError?.message || "存储空间不足或已禁用";
+      setStorageWarning("history", "本地任务历史写入失败（" + detail + "）：当前会话仍会追踪进度，但刷新页面可能丢失未归档记录，请及时清理存储空间或归档到 R2。");
+      return { ok: false, error: lastError };
+    }
+  }
+
+  function loadPendingSubmissions() {
+    let hadError = "";
+    let changed = false;
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.pendingSubmissions);
+      if (!raw) return;
+      const list = JSON.parse(raw);
+      if (Array.isArray(list)) {
+        const cutoff = Date.now() - PENDING_SUBMISSION_TTL_MS;
+        for (const entry of list) {
+          if (!entry || typeof entry.key !== "string" || !/^[\x21-\x7E]{1,255}$/.test(entry.key) || !entry.payload) {
+            changed = true;
+            continue;
+          }
+          const ts = Date.parse(entry.updatedAt || entry.createdAt || "");
+          if (Number.isFinite(ts) && ts < cutoff) {
+            changed = true;
+            continue;
+          }
+          const normalized = {
+            ...entry,
+            state: "ambiguous",
+            lastError: entry.lastError || (entry.state === "submitting"
+              ? "上次页面刷新或中断时下单结果未返回，已保留原幂等键防重复扣费"
+              : "上次提交结果未确认，已保留原幂等键防重复扣费")
+          };
+          if (entry.state === "submitting") changed = true;
+          pendingSubmissions.set(normalized.key, normalized);
+        }
+      }
+    } catch (error) {
+      hadError = error?.message || "数据损坏或存储不可用";
+    }
+    if (hadError) setStorageWarning("pending", "读取待确认付费提交记录失败（" + hadError + "）。");
+    else if (changed) writePendingSubmissions();
+  }
+
+  function writePendingSubmissions() {
+    const entries = Array.from(pendingSubmissions.values())
+      .sort((a, b) => normalizeTimeText(b.updatedAt || b.createdAt).localeCompare(normalizeTimeText(a.updatedAt || a.createdAt)))
+      .slice(0, MAX_PENDING_SUBMISSIONS);
+    const keptKeys = new Set(entries.map((item) => item.key));
+    for (const key of pendingSubmissions.keys()) {
+      if (!keptKeys.has(key)) pendingSubmissions.delete(key);
+    }
+    const save = () => {
+      if (!entries.length) localStorage.removeItem(STORAGE_KEYS.pendingSubmissions);
+      else localStorage.setItem(STORAGE_KEYS.pendingSubmissions, JSON.stringify(entries));
+    };
+    try {
+      save();
+      setStorageWarning("pending", "");
+      return { ok: true };
+    } catch (firstError) {
+      let lastError = firstError;
+      try { localStorage.removeItem(STORAGE_KEYS.presetsCache); } catch {}
+      try {
+        save();
+        setStorageWarning("pending", "");
+        return { ok: true };
+      } catch (error) {
+        lastError = error;
+      }
+      const detail = lastError?.message || "存储空间不足或已禁用";
+      setStorageWarning("pending", "付费任务幂等键持久化失败（" + detail + "）：刷新或关闭页面后无法自动防重复扣费，请清理浏览器存储空间。");
+      return { ok: false, error: lastError };
+    }
+  }
+
+  function findPendingSubmission({ kind, fingerprint, sourceJobId, preset, accountScope }) {
+    for (const entry of pendingSubmissions.values()) {
+      if (entry.kind !== kind) continue;
+      if ((entry.accountScope || "") !== (accountScope || "")) continue;
+      if (kind === "upscale") {
+        if (entry.sourceJobId === sourceJobId && entry.preset === preset) return entry;
+      } else if (fingerprint && entry.fingerprint === fingerprint) {
+        return entry;
+      }
+    }
+    return null;
+  }
+
+  function buildComposerFingerprint(accountScope, preset, text, opts) {
+    // 优先使用上传前即稳定的来源标识，避免首次上传写入 item.uploaded 后导致重试指纹漂移。
+    const refId = (ref) => ref.key || persistableRefUrl(ref.url) ||
+      (ref.file ? (ref.file.name || ref.name || "file") + ":" + ref.file.size + ":" + (ref.file.lastModified || 0) : "") ||
+      ref.uploaded || (ref.name || "");
+    const mediaId = (item) =>
+      (item.file ? (item.file.name || item.name || "file") + ":" + item.file.size + ":" + (item.file.lastModified || 0) : "") ||
+      item.uploaded || (item.name || "");
+    return JSON.stringify({
+      accountScope: accountScope || "",
+      preset,
+      prompt: text,
+      seconds: opts.seconds ?? null,
+      interpolate: opts.interpolate ?? null,
+      width: opts.width ?? null,
+      height: opts.height ?? null,
+      steps: opts.steps ?? null,
+      refs: references.map(refId),
+      refVideos: refVideos.map(mediaId),
+      refAudios: refAudios.map(mediaId)
+    });
+  }
+
+  async function lookupPendingOnUpstream(entry) {
+    return request("/jobs?clientRequestId=" + encodeURIComponent(entry.key));
+  }
+
+  async function reconcilePendingSubmissions() {
+    if (!status?.authenticated || !status?.cardConfigured || reconcileRequest) return;
+    const candidates = Array.from(pendingSubmissions.values()).filter((entry) =>
+      !isPendingAccountMismatch(entry) && !pendingActions.has(entry.key) && entry.state !== "submitting");
+    if (!candidates.length) return;
+    reconcileRequest = (async () => {
+      let recovered = 0;
+      for (const entry of candidates) {
+        if (!pendingSubmissions.has(entry.key) || pendingActions.has(entry.key) || isPendingAccountMismatch(entry)) continue;
+        try {
+          const data = await lookupPendingOnUpstream(entry);
+          if (data.found && data.job) {
+            const job = updateJob(data, { ...entry.payload, ...entry.assetMeta }, entry.characterName, entry.series);
+            pendingSubmissions.delete(entry.key);
+            if (draftKey === entry.key) resetDraftKey();
+            recovered++;
+            if (job.status === "done" && job.hasVideo && !job.persisted && status?.r2Enabled) {
+              saveChecks.set(job.id, { count: 0, next: 0 });
+            }
+          } else if (data.deleted) {
+            pendingSubmissions.delete(entry.key);
+            if (draftKey === entry.key) resetDraftKey();
+          } else if (data.supported === false) {
+            break;
+          }
+        } catch {
+          // 查单失败时保留待确认记录，等待下次联网或用户用原幂等键重试。
+          break;
+        }
+      }
+      if (recovered > 0) {
+        writePendingSubmissions();
+        renderLibrary();
+        schedulePoll(0);
+        if (dialog.open) showNotice("已自动找回 " + recovered + " 条未确认的付费任务（未重复扣费）。");
+      } else {
+        renderPendingSubmissions();
+      }
+    })().finally(() => { reconcileRequest = null; });
+    return reconcileRequest;
+  }
+
+  async function retryPendingSubmission(entry) {
+    if (!entry || pendingActions.has(entry.key)) return;
+    if (isPendingAccountMismatch(entry)) {
+      showNotice("该待确认提交属于其他 H3 接口或卡密，请切回原配置后再恢复。", true);
+      return;
+    }
+    pendingActions.add(entry.key);
+    entry.state = "submitting";
+    entry.updatedAt = new Date().toISOString();
+    writePendingSubmissions();
+    renderPendingSubmissions();
+    showNotice("正在使用原幂等键查询并恢复任务…");
+    try {
+      // 先尝试只读查单，若上游已接单则无需再 POST。
+      let data = null;
+      try {
+        const looked = await lookupPendingOnUpstream(entry);
+        if (looked.found && looked.job) {
+          data = { ...looked, replayed: true };
+        } else if (looked.deleted) {
+          pendingSubmissions.delete(entry.key);
+          if (draftKey === entry.key) resetDraftKey();
+          writePendingSubmissions();
+          showNotice("该任务此前已被删除，已清理待确认记录。");
+          return;
+        }
+      } catch {}
+      if (!data) {
+        data = await post("/jobs", {
+          ...entry.payload,
+          ...entry.assetMeta,
+          idempotencyKey: entry.key,
+          ...(entry.characterName ? { characterName: entry.characterName } : {})
+        });
+      }
+      const updated = updateJob(data, { ...entry.payload, ...entry.assetMeta }, entry.characterName, entry.series);
+      pendingSubmissions.delete(entry.key);
+      if (draftKey === entry.key) resetDraftKey();
+      writePendingSubmissions();
+      if (updated.status === "done" && status?.r2Enabled && !updated.persisted) {
+        void request("/jobs/" + updated.id, updated.accountScope ? { headers: { "X-H3-Account-Scope": updated.accountScope } } : {}).then((result) => {
+          if (!localJobs.has(updated.id) || jobActions.has(updated.id)) return;
+          updateJob(result, null, entry.characterName);
+          renderLibrary();
+        }).catch(() => {});
+      }
+      showNotice(data.replayed ? "已通过原幂等键恢复此前提交的任务（未重复扣费）。" : "任务已提交，正在后台生成。");
+      schedulePoll(2500);
+    } catch (error) {
+      if (isDefinitiveNonChargeError(error)) {
+        pendingSubmissions.delete(entry.key);
+        if (draftKey === entry.key) resetDraftKey();
+      } else {
+        entry.state = "ambiguous";
+        entry.lastError = error.message;
+        entry.updatedAt = new Date().toISOString();
+      }
+      writePendingSubmissions();
+      showNotice(error.message, true);
+    } finally {
+      pendingActions.delete(entry.key);
+      renderLibrary();
+    }
+  }
+
+  function renderPendingSubmissions() {
+    const entries = Array.from(pendingSubmissions.values())
+      .sort((a, b) => normalizeTimeText(b.updatedAt || b.createdAt).localeCompare(normalizeTimeText(a.updatedAt || a.createdAt)));
+    pendingSubmissionsEl.hidden = !entries.length;
+    if (!entries.length) {
+      pendingSubmissionsEl.replaceChildren();
+      return;
+    }
+    pendingSubmissionsEl.replaceChildren(...entries.map((entry) => {
+      const card = element("article", "job pending-submission");
+      card.dataset.pendingKey = entry.key;
+      const heading = element("div", "job-heading");
+      const meta = element("div", "job-meta");
+      const title = entry.kind === "upscale" ? "超分任务（待确认）" :
+        (allPresets.find((item) => item.name === entry.preset)?.label || entry.preset || "视频任务") + "（待确认）";
+      meta.append(element("h3", "", title));
+      if (entry.characterName) meta.append(element("span", "char-tag", entry.characterName));
+      const mismatch = isPendingAccountMismatch(entry);
+      heading.append(meta, element("span", mismatch ? "state" : "state error", mismatch ? "其他配置" : "防重扣待确认"));
+      card.append(heading);
+      if (entry.prompt) card.append(element("p", "job-prompt", entry.prompt));
+      const detailText = mismatch
+        ? "该待确认提交属于其他 H3 接口/卡密" + (entry.baseUrl ? "（" + shortHost(entry.baseUrl) + "）" : "") + "，请切回原配置后恢复，避免重复扣费。"
+        : (entry.lastError || "提交结果未确认，已持久化原幂等键，点击恢复不会重复扣费。");
+      card.append(element("p", mismatch ? "hint" : "error-text", detailText));
+      const actions = element("div", "row");
+      const busy = pendingActions.has(entry.key);
+      const retryBtn = element("button", "btn sm soft", busy ? "正在恢复…" : "查询/续交（同幂等键）");
+      retryBtn.type = "button";
+      retryBtn.dataset.pendingAction = "retry";
+      retryBtn.disabled = busy || mismatch || !status?.cardConfigured;
+      retryBtn.addEventListener("click", () => void retryPendingSubmission(entry));
+      const discardBtn = element("button", "btn sm danger", "放弃记录");
+      discardBtn.type = "button";
+      discardBtn.dataset.pendingAction = "discard";
+      discardBtn.disabled = busy;
+      discardBtn.addEventListener("click", () => {
+        pendingSubmissions.delete(entry.key);
+        if (draftKey === entry.key) resetDraftKey();
+        writePendingSubmissions();
+        renderLibrary();
+      });
+      actions.append(retryBtn, discardBtn);
+      card.append(actions);
+      return card;
+    }));
   }
 
   function dismissToast() {
@@ -1658,10 +2087,39 @@
 
   function updateJob(data, fallbackPayload, fallbackCharacter = "", series) {
     const job = data.job;
-    const previous = localJobs.get(job.id);
+    const id = normalizeJobId(job?.id);
+    if (!id) return null;
+    const previous = localJobs.get(id);
+    const persisted = data.persisted ?? previous?.persisted ?? false;
+    const hasVideo = Boolean(job.has_video);
+    const incomingArchiveError = typeof data.archiveError === "string" ? data.archiveError : "";
+    let archiveState = previous?.archiveState || "";
+    let archiveError = previous?.archiveError || "";
+    let archiveAttempts = previous?.archiveAttempts || 0;
+    let archivePermanentFail = Boolean(previous?.archivePermanentFail);
+    if (persisted) {
+      archiveState = "done";
+      archiveError = "";
+      archiveAttempts = 0;
+      archivePermanentFail = false;
+    } else if (job.status === "done" && hasVideo && status?.r2Enabled) {
+      if (incomingArchiveError) {
+        archiveState = "failed";
+        archiveError = incomingArchiveError;
+      } else if (!archiveState) {
+        archiveState = "pending";
+      }
+    } else if (job.status !== "done") {
+      archiveState = "";
+      archiveError = "";
+      archiveAttempts = 0;
+      archivePermanentFail = false;
+    }
+    const accountScope = data.accountScope || previous?.accountScope || (data.storage !== "r2" ? currentAccountScope() : "");
+    const baseUrl = data.baseUrl || previous?.baseUrl || (data.storage !== "r2" && accountScope ? (status?.baseUrl || "") : "");
     const updated = {
       ...previous,
-      id: job.id,
+      id,
       status: job.status,
       progress: job.progress || "",
       error: job.error || "",
@@ -1670,7 +2128,7 @@
       prompt: job.prompt ?? previous?.prompt ?? fallbackPayload?.prompt ?? "",
       characterName: data.characterName || job.character_name || previous?.characterName || fallbackCharacter || "",
       createdAt: job.created_at || previous?.createdAt || new Date().toISOString(),
-      hasVideo: Boolean(job.has_video),
+      hasVideo,
       hasPoster: Boolean(job.has_poster),
       width: job.width ?? previous?.width,
       height: job.height ?? previous?.height,
@@ -1679,18 +2137,29 @@
       interpolate: typeof job.interpolate === "boolean" ? job.interpolate
         : (typeof previous?.interpolate === "boolean" ? previous.interpolate
           : (typeof fallbackPayload?.interpolate === "boolean" ? fallbackPayload.interpolate : null)),
-      persisted: data.persisted ?? previous?.persisted ?? false,
+      persisted,
+      ...(accountScope ? { accountScope } : {}),
+      ...(baseUrl ? { baseUrl } : {}),
+      ...(archiveState ? { archiveState } : {}),
+      ...(archiveError ? { archiveError } : {}),
+      ...(archiveAttempts ? { archiveAttempts } : {}),
+      ...(archivePermanentFail ? { archivePermanentFail: true } : {}),
       input: previous?.input || fallbackPayload || data.input,
       series: series || previous?.series
     };
-    localJobs.set(job.id, updated);
-    if (updated.persisted || updated.status !== "done") saveChecks.delete(job.id);
-    else if (status?.r2Enabled && updated.hasVideo && !saveChecks.has(job.id)) {
-      saveChecks.set(job.id, { count: 0, next: Date.now() + 30_000 });
+    if (!archiveState) delete updated.archiveState;
+    if (!archiveError) delete updated.archiveError;
+    if (!archiveAttempts) delete updated.archiveAttempts;
+    if (!archivePermanentFail) delete updated.archivePermanentFail;
+    localJobs.set(id, updated);
+    if (updated.persisted || updated.status !== "done") saveChecks.delete(id);
+    else if (status?.r2Enabled && updated.hasVideo && !saveChecks.has(id)) {
+      saveChecks.set(id, { count: archiveAttempts, next: Date.now() + (incomingArchiveError ? 4000 : 30_000) });
     }
     writeHistory();
     if (previous && active(previous) && (updated.status === "done" || updated.status === "failed") &&
         (!dialog.open || selectedTab !== "library")) showJobToast(updated);
+    return updated;
   }
 
   function renderLibraryFilters() {
@@ -1756,17 +2225,30 @@
     if (append) loadMoreBtn.disabled = true;
     const reqPromise = request("/library?" + qs.toString(), { signal: controller.signal }).then((data) => {
       if (seq !== librarySeq || activeFilter !== libraryFilterChar || query !== libraryQuery) return;
-      const incoming = (data.items || []).filter((item) => Number.isSafeInteger(item.h3JobId) && !libraryDeletes.has(item.h3JobId));
+      const incoming = (data.items || []).filter((item) => validJobId(item.h3JobId) && !libraryDeletes.has(item.h3JobId));
       if (preserveDeepPages) {
         const incomingIds = new Set(incoming.map((item) => item.h3JobId));
-        const minPage1Id = incoming.length ? Math.min(...incoming.map((item) => item.h3JobId)) : null;
+        // 片库按存进 R2 的时间（archivedAt）从新到旧排，第一页管到哪也按它算。
+        let oldestPage1 = null;
+        let oldestPage1Id = "";
+        for (const item of incoming) {
+          if (!Number.isFinite(item.archivedAt)) continue;
+          if (oldestPage1 === null || item.archivedAt < oldestPage1 || (item.archivedAt === oldestPage1 && item.h3JobId < oldestPage1Id)) {
+            oldestPage1 = item.archivedAt;
+            oldestPage1Id = item.h3JobId;
+          }
+        }
         if (!data.hasMore) {
           for (const id of [...libraryJobs.keys()]) {
             if (!incomingIds.has(id)) libraryJobs.delete(id);
           }
-        } else if (minPage1Id !== null) {
-          for (const id of [...libraryJobs.keys()]) {
-            if (id >= minPage1Id && !incomingIds.has(id)) libraryJobs.delete(id);
+        } else if (oldestPage1 !== null) {
+          for (const [id, kept] of [...libraryJobs]) {
+            if (Number.isFinite(kept.archivedAt) &&
+                (kept.archivedAt > oldestPage1 || (kept.archivedAt === oldestPage1 && id > oldestPage1Id)) &&
+                !incomingIds.has(id)) {
+              libraryJobs.delete(id);
+            }
           }
         }
       } else if (!append) {
@@ -1781,8 +2263,9 @@
           width: item.width, height: item.height, seconds: item.seconds,
           samplerSteps: item.samplerSteps ?? null,
           interpolate: typeof item.interpolate === "boolean" ? item.interpolate : null,
+          ...(item.accountScope ? { accountScope: item.accountScope } : {}),
           ...(item.input ? { input: item.input } : {}),
-          characterName: item.characterName || "", createdAt: item.createdAt
+          characterName: item.characterName || "", createdAt: item.createdAt, archivedAt: item.archivedAt
         });
         if (item.characterName) libraryCharacters.add(item.characterName);
       }
@@ -1815,35 +2298,104 @@
     return reqPromise;
   }
 
-  function schedulePoll(delay = 4000) {
+  function stopPolling() {
     clearTimeout(pollTimer);
+    pollTimer = null;
+    pollDueAt = Infinity;
+    pollController?.abort();
+  }
+
+  function schedulePoll(delay = 4000) {
     const visibleLibrary = dialog.open && selectedTab === "library" && status?.r2Enabled;
     if (document.hidden || !status?.authenticated || pollController ||
-        (!visibleLibrary && !Array.from(localJobs.values()).some(needsPoll))) return;
-    pollTimer = setTimeout(poll, delay);
+        (!visibleLibrary && !Array.from(localJobs.values()).some(needsPoll))) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+      pollDueAt = Infinity;
+      return;
+    }
+    const dueAt = Date.now() + delay;
+    if (pollTimer && dueAt >= pollDueAt) return;
+    clearTimeout(pollTimer);
+    pollDueAt = dueAt;
+    pollTimer = setTimeout(() => {
+      pollTimer = null;
+      pollDueAt = Infinity;
+      return poll();
+    }, delay);
   }
 
   function needsPoll(job) {
+    if (isJobAccountMismatch(job)) return false;
     return active(job) || (status?.r2Enabled && job.status === "done" && job.hasVideo && !job.persisted &&
-      !libraryJobs.has(job.id) && (saveChecks.get(job.id)?.count ?? 0) < 3);
+      !job.archivePermanentFail && !libraryJobs.has(job.id) &&
+      (saveChecks.get(job.id)?.count ?? job.archiveAttempts ?? 0) < 3);
   }
 
   async function poll() {
     if (document.hidden || !status?.authenticated || pollController) return;
     pollController = new AbortController();
+    const signal = pollController.signal;
     try {
       const pendingJobs = Array.from(localJobs.values()).filter((job) =>
-        needsPoll(job) && (saveChecks.get(job.id)?.next ?? 0) <= Date.now());
+        needsPoll(job) && (active(job) || (saveChecks.get(job.id)?.next ?? 0) <= Date.now()));
       await Promise.all(pendingJobs.map(async (job) => {
         if (jobActions.has(job.id)) return;
+        const headers = job.accountScope ? { "X-H3-Account-Scope": job.accountScope } : undefined;
         if (!active(job)) {
-          saveChecks.set(job.id, { count: (saveChecks.get(job.id)?.count ?? 0) + 1, next: Date.now() + 30_000 });
+          // 已完成但未归档到 R2 的任务：主动执行 /persist 补偿，避免 waitUntil 静默失败后丢失成片。
+          const count = (saveChecks.get(job.id)?.count ?? job.archiveAttempts ?? 0) + 1;
+          saveChecks.set(job.id, { count, next: Date.now() + Math.min(120_000, 30_000 * count) });
+          try {
+            const data = await request("/jobs/" + job.id + "/persist", {
+              method: "POST",
+              signal,
+              headers: { "Content-Type": "application/json", ...headers },
+              body: JSON.stringify({
+                ...(job.characterName ? { characterName: job.characterName } : {}),
+                ...(job.input ? { input: job.input } : {}),
+                ...(job.accountScope ? { accountScope: job.accountScope } : {})
+              })
+            });
+            if (localJobs.get(job.id) === job && !jobActions.has(job.id)) {
+              updateJob(data, null, job.characterName);
+              if (dialog.open && selectedTab === "library") void refreshLibrary(true);
+            }
+          } catch (error) {
+            if (error?.name === "AbortError" || localJobs.get(job.id) !== job || jobActions.has(job.id)) return;
+            if (error.status === 404) {
+              localJobs.set(job.id, {
+                ...job,
+                status: "expired",
+                hasVideo: false,
+                persisted: false,
+                archiveState: "failed",
+                archiveError: "上游视频已过期，无法归档到 R2",
+                archivePermanentFail: true
+              });
+              saveChecks.delete(job.id);
+              writeHistory();
+            } else if (error.code === "h3_account_mismatch") {
+              localJobs.set(job.id, { ...job, archiveState: "failed", archiveError: error.message });
+              saveChecks.set(job.id, { count: 3, next: Infinity });
+              writeHistory();
+            } else if (error.status === 413 || error.code === "r2_disabled") {
+              localJobs.set(job.id, { ...job, archiveState: "failed", archiveError: error.message, archivePermanentFail: true });
+              saveChecks.delete(job.id);
+              writeHistory();
+            } else {
+              localJobs.set(job.id, { ...job, archiveState: "failed", archiveError: error.message, archiveAttempts: count });
+              writeHistory();
+            }
+          }
+          return;
         }
         try {
-          const data = await request("/jobs/" + job.id, { signal: pollController.signal });
+          const data = await request("/jobs/" + job.id, { signal, headers });
           if (localJobs.get(job.id) === job && !jobActions.has(job.id)) updateJob(data);
         } catch (error) {
-          if (error.status === 404 && localJobs.get(job.id) === job && !jobActions.has(job.id)) {
+          if (error?.name === "AbortError") return;
+          if (error.status === 404 && !isJobAccountMismatch(job) && localJobs.get(job.id) === job && !jobActions.has(job.id)) {
             localJobs.set(job.id, { ...job, status: "expired" });
             writeHistory();
           }
@@ -1859,11 +2411,26 @@
 
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
-      clearTimeout(pollTimer);
-      pollController?.abort();
+      stopPolling();
     } else {
       schedulePoll(0);
     }
+  });
+
+  window.addEventListener("online", () => {
+    if (!status) {
+      void refreshStatus();
+      return;
+    }
+    if (!status.authenticated) return;
+    for (const job of localJobs.values()) {
+      if (job.status === "done" && job.hasVideo && !job.persisted && !job.archivePermanentFail && !isJobAccountMismatch(job)) {
+        job.archiveAttempts = 0;
+        saveChecks.set(job.id, { count: 0, next: 0 });
+      }
+    }
+    if (status.cardConfigured) void reconcilePendingSubmissions();
+    if (!document.hidden) schedulePoll(0);
   });
 
   function element(tag, className, value) {
@@ -3213,31 +3780,64 @@
     renderComposer();
   }
 
-  async function readChatStream(response, readChoice, onProgress) {
+  async function readChatStream(response, readChoice, onProgress, hasFinishReason) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let pending = "";
     let content = "";
     let lastUpdate = -Infinity;
     let reported = 0;
+    let sawDone = false;
+    let currentEvent = "";
+    const processLine = (rawLine) => {
+      const line = rawLine.replace(/\r$/, "");
+      if (!line) {
+        currentEvent = "";
+        return;
+      }
+      if (line.startsWith(":")) return;
+      if (line.startsWith("event:")) {
+        currentEvent = line.slice(6).trim().toLowerCase();
+        return;
+      }
+      if (!line.startsWith("data:")) return;
+      const payload = line.slice(5).trim();
+      if (!payload) return;
+      if (payload === "[DONE]") {
+        sawDone = true;
+        return;
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(payload);
+      } catch {
+        throw new Error("分镜流式响应异常中断（数据片段不完整），已拒绝不完整结果，请重试。");
+      }
+      if (currentEvent === "error") {
+        const detail = parsed?.error?.message || parsed?.message || "上游流式接口返回错误";
+        throw new Error("聊天 API 返回错误：" + detail);
+      }
+      content += readChoice(parsed)?.delta?.content || "";
+    };
     try {
       for (;;) {
         const { value, done } = await reader.read();
         const lines = (pending + (done ? decoder.decode() + "\n" : decoder.decode(value, { stream: true }))).split("\n");
         pending = lines.pop();
-        for (const line of lines) {
-          if (!line.startsWith("data:")) continue;
-          const payload = line.slice(5).trim();
-          if (!payload || payload === "[DONE]") continue;
-          content += readChoice(JSON.parse(payload))?.delta?.content || "";
-        }
+        for (const line of lines) processLine(line);
         const now = performance.now();
         if (content.length !== reported && (done || now - lastUpdate >= 120)) {
           reported = content.length;
           lastUpdate = now;
           onProgress?.(reported);
         }
-        if (done) return content;
+        if (done) {
+          if (pending && pending.trim()) processLine(pending);
+          if (!sawDone && !hasFinishReason?.()) {
+            throw new Error("分镜流式响应异常中断（未收到结束标记），已拒绝不完整结果，请重试。");
+          }
+          return content;
+        }
       }
     } finally { reader.releaseLock(); }
   }
@@ -3335,7 +3935,7 @@
         return choice;
       };
       if (/text\/event-stream/i.test(response.headers.get("Content-Type") || "") && response.body?.getReader) {
-        result.content = await readChatStream(response, readChoice, onProgress);
+        result.content = await readChatStream(response, readChoice, onProgress, () => Boolean(result.finishReason));
       } else {
         result.content = readChoice(await response.json())?.message?.content;
         if (typeof result.content === "string") onProgress?.(result.content.length);
@@ -3382,8 +3982,12 @@
             onProgress: (chars) => { if (!controller.signal.aborted) showNotice(label + "… " + chars.toLocaleString() + " 字"); }
           });
           controller.signal.throwIfAborted();
+          const normalizedReason = String(finishReason || "").trim().toLowerCase();
+          if (normalizedReason && !NORMAL_FINISH_REASONS.has(normalizedReason) && !TRUNCATED_FINISH_REASONS.has(normalizedReason)) {
+            throw new Error("分镜生成异常结束（finish_reason: " + finishReason + "），已拒绝不完整结果，请重试。");
+          }
           const text = cleanCompiledPrompt(content);
-          const truncated = finishReason === "length" || finishReason === "max_tokens" ? finishReason : "";
+          const truncated = TRUNCATED_FINISH_REASONS.has(normalizedReason) ? finishReason : "";
           if (!truncated && !hasSceneDescription(text)) throw new Error("模型未返回可用的内容，请重试。");
           return { text, truncated };
         } finally { clearTimeout(current.timer); }
@@ -3735,7 +4339,8 @@
         file = await readBoundedBlob(image, MAX_BYTES.image, "单张参考图最大为 20 MB。");
       }
       const limit = MAX_BYTES[kind];
-      if (!file || file.size > limit) throw new Error("参考素材超出大小限制（最大 " + Math.round(limit / 1048576) + " MB）。");
+      if (!file) throw new Error("请重新选择参考素材（切换账号或旧记录缺少源文件）。");
+      if (file.size > limit) throw new Error("参考素材超出大小限制（最大 " + Math.round(limit / 1048576) + " MB）。");
       const form = new FormData();
       form.set("kind", kind);
       form.set("file", file, file.name || item.name || ("reference." + (kind === "image" ? "png" : kind === "video" ? "mp4" : "mp3")));
@@ -3775,58 +4380,111 @@
       hasSubParts: splitSubParts(scriptParts[activeSegment.partIndex].text).length === 2,
       totalParts: Math.max(scriptParts.length, Math.round((scriptDuration || 0) / 30))
     } : undefined;
+    const accountScope = currentAccountScope();
+    const opts = {
+      seconds: !secondsField.hidden && Number(optSeconds.value) > 0 ? Number(optSeconds.value) : null,
+      interpolate: optInterpolate.value ? optInterpolate.value === "true" : null,
+      width: optResolution.value ? Number(optResolution.value.split("x")[0]) : null,
+      height: optResolution.value ? Number(optResolution.value.split("x")[1]) : null,
+      steps: stepsValue
+    };
+    const fingerprint = buildComposerFingerprint(accountScope, presetInput.value, text, opts);
     submitting = true;
     renderComposer();
+    let pendingEntry = null;
     try {
-      if (!draftKey) draftKey = crypto.randomUUID();
-      const images = [];
-      for (let i = 0; i < references.length; i++) {
-        showNotice("正在上传参考图 " + (i + 1) + " / " + references.length + "…");
-        images.push(await uploadAsset(references[i], "image"));
+      const matched = (draftKey && pendingSubmissions.get(draftKey)?.kind === "create" &&
+        (pendingSubmissions.get(draftKey).accountScope || "") === accountScope &&
+        pendingSubmissions.get(draftKey).fingerprint === fingerprint)
+        ? pendingSubmissions.get(draftKey)
+        : findPendingSubmission({ kind: "create", fingerprint, accountScope });
+      let payload;
+      let assetMeta;
+      let key;
+      if (matched) {
+        key = matched.key;
+        draftKey = key;
+        payload = matched.payload;
+        assetMeta = matched.assetMeta || {};
+        pendingEntry = matched;
+        showNotice("检测到同参数未确认提交，沿用原幂等键防止重复扣费…");
+      } else {
+        if (!draftKey) draftKey = crypto.randomUUID();
+        key = draftKey;
+        const images = [];
+        for (let i = 0; i < references.length; i++) {
+          showNotice("正在上传参考图 " + (i + 1) + " / " + references.length + "…");
+          images.push(await uploadAsset(references[i], "image"));
+        }
+        const refVideoRefs = [];
+        for (let i = 0; i < refVideos.length; i++) {
+          showNotice("正在上传参考视频 " + (i + 1) + " / " + refVideos.length + "…");
+          refVideoRefs.push(await uploadAsset(refVideos[i], "video"));
+        }
+        const refAudioRefs = [];
+        for (let i = 0; i < refAudios.length; i++) {
+          showNotice("正在上传参考音频 " + (i + 1) + " / " + refAudios.length + "…");
+          refAudioRefs.push(await uploadAsset(refAudios[i], "audio"));
+        }
+        payload = { preset: presetInput.value, prompt: text, images };
+        if (opts.seconds !== null) payload.seconds = opts.seconds;
+        if (opts.interpolate !== null) payload.interpolate = opts.interpolate;
+        if (opts.width !== null && opts.height !== null) [payload.width, payload.height] = [opts.width, opts.height];
+        if (opts.steps !== null) payload.sampler_steps = opts.steps;
+        if (refVideoRefs.length) payload.ref_videos = refVideoRefs;
+        if (refAudioRefs.length) payload.ref_audios = refAudioRefs;
+        assetMeta = {
+          ...(references.length ? {
+            imageRoles: references.map(({ role }) => role || "构图插图"),
+            imageMeta: references.map((ref) => ({
+              role: ref.role || "构图插图",
+              label: ref.label || ref.role || "构图插图",
+              ...(ref.character ? { character: ref.character } : {}),
+              ...(ref.key ? { key: ref.key } : {}),
+              ...(persistableRefUrl(ref.url) ? { url: persistableRefUrl(ref.url) } : {}),
+              ...(ref.fromFrame ? { fromFrame: true } : {})
+            }))
+          } : {}),
+          ...(refVideos.length ? { refVideoNames: refVideos.map(({ name }) => name || "参考视频") } : {}),
+          ...(refAudios.length ? { refAudioNames: refAudios.map(({ name }) => name || "参考音频") } : {})
+        };
+        const nowIso = new Date().toISOString();
+        pendingEntry = {
+          key,
+          kind: "create",
+          state: "submitting",
+          accountScope,
+          baseUrl: status?.baseUrl || "",
+          fingerprint,
+          preset: payload.preset,
+          prompt: text,
+          characterName: charName,
+          payload,
+          assetMeta,
+          ...(series ? { series } : {}),
+          lastError: "",
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+        pendingSubmissions.set(key, pendingEntry);
       }
-      const refVideoRefs = [];
-      for (let i = 0; i < refVideos.length; i++) {
-        showNotice("正在上传参考视频 " + (i + 1) + " / " + refVideos.length + "…");
-        refVideoRefs.push(await uploadAsset(refVideos[i], "video"));
-      }
-      const refAudioRefs = [];
-      for (let i = 0; i < refAudios.length; i++) {
-        showNotice("正在上传参考音频 " + (i + 1) + " / " + refAudios.length + "…");
-        refAudioRefs.push(await uploadAsset(refAudios[i], "audio"));
-      }
-      showNotice("正在提交 H3 视频任务…");
-      const payload = { preset: presetInput.value, prompt: text, images };
-      if (!secondsField.hidden && Number(optSeconds.value) > 0) payload.seconds = Number(optSeconds.value);
-      if (optInterpolate.value) payload.interpolate = optInterpolate.value === "true";
-      if (optResolution.value) [payload.width, payload.height] = optResolution.value.split("x").map(Number);
-      if (stepsValue !== null) payload.sampler_steps = stepsValue;
-      if (refVideoRefs.length) payload.ref_videos = refVideoRefs;
-      if (refAudioRefs.length) payload.ref_audios = refAudioRefs;
-      const assetMeta = {
-        ...(references.length ? {
-          imageRoles: references.map(({ role }) => role || "构图插图"),
-          imageMeta: references.map((ref) => ({
-            role: ref.role || "构图插图",
-            label: ref.label || ref.role || "构图插图",
-            ...(ref.character ? { character: ref.character } : {}),
-            ...(ref.key ? { key: ref.key } : {}),
-            ...(persistableRefUrl(ref.url) ? { url: persistableRefUrl(ref.url) } : {}),
-            ...(ref.fromFrame ? { fromFrame: true } : {})
-          }))
-        } : {}),
-        ...(refVideos.length ? { refVideoNames: refVideos.map(({ name }) => name || "参考视频") } : {}),
-        ...(refAudios.length ? { refAudioNames: refAudios.map(({ name }) => name || "参考音频") } : {})
-      };
+      pendingEntry.state = "submitting";
+      pendingEntry.updatedAt = new Date().toISOString();
+      writePendingSubmissions();
+      renderPendingSubmissions();
+      showNotice(matched ? "正在使用原幂等键恢复/提交 H3 视频任务…" : "正在提交 H3 视频任务…");
       const data = await post("/jobs", {
         ...payload,
         ...assetMeta,
-        idempotencyKey: draftKey,
+        idempotencyKey: key,
         ...(charName ? { characterName: charName } : {})
       });
-      updateJob(data, { ...payload, ...assetMeta }, charName, series);
-      if (data.job.status === "done" && status?.r2Enabled) {
-        void request("/jobs/" + data.job.id).then((result) => {
-          if (!localJobs.has(data.job.id) || jobActions.has(data.job.id)) return;
+      const updated = updateJob(data, { ...payload, ...assetMeta }, charName, series || pendingEntry.series);
+      pendingSubmissions.delete(key);
+      writePendingSubmissions();
+      if (updated && updated.status === "done" && status?.r2Enabled && !updated.persisted) {
+        void request("/jobs/" + updated.id, updated.accountScope ? { headers: { "X-H3-Account-Scope": updated.accountScope } } : {}).then((result) => {
+          if (!localJobs.has(updated.id) || jobActions.has(updated.id)) return;
           updateJob(result, null, charName);
           renderLibrary();
         }).catch(() => {});
@@ -3834,10 +4492,24 @@
       resetDraftKey();
       renderLibrary();
       if (dialog.open) selectTab("library");
-      showNotice("任务已提交，正在后台生成。");
+      showNotice(data.replayed ? "已通过原幂等键恢复此前提交的任务（未重复扣费）。" : "任务已提交，正在后台生成。");
       schedulePoll(2500);
     } catch (error) {
-      showNotice(error.message, true);
+      if (pendingEntry) {
+        if (isDefinitiveNonChargeError(error)) {
+          pendingSubmissions.delete(pendingEntry.key);
+          if (draftKey === pendingEntry.key) resetDraftKey();
+        } else {
+          pendingEntry.state = "ambiguous";
+          pendingEntry.lastError = error.message;
+          pendingEntry.updatedAt = new Date().toISOString();
+        }
+        writePendingSubmissions();
+        renderLibrary();
+      }
+      showNotice(pendingEntry && !isDefinitiveNonChargeError(error)
+        ? error.message + "（已持久化幂等键防重复扣费，刷新或重试将自动沿用原单号。）"
+        : error.message, true);
     } finally {
       submitting = false;
       renderComposer();
@@ -4070,7 +4742,14 @@
     libraryJobs.delete(id);
     saveChecks.delete(id);
     batchIds.delete(id);
-    pendingUpscales.delete(id);
+    let pendingChanged = false;
+    for (const [key, entry] of pendingSubmissions) {
+      if (entry.kind === "upscale" && entry.sourceJobId === id) {
+        pendingSubmissions.delete(key);
+        pendingChanged = true;
+      }
+    }
+    if (pendingChanged) writePendingSubmissions();
   }
 
   function renderBatchBar() {
@@ -4091,7 +4770,7 @@
   $("#lib-batch-all").addEventListener("click", () => {
     for (const checkbox of ui.querySelectorAll("#jobs input[type=checkbox]:enabled")) {
       checkbox.checked = true;
-      batchIds.add(Number(checkbox.closest(".job").dataset.jobId));
+      batchIds.add(checkbox.closest(".job").dataset.jobId);
     }
     renderBatchBar();
   });
@@ -4105,13 +4784,44 @@
     showNotice("正在删除选中的任务…");
     let deletedCount = 0;
     const failed = [];
-    for (let i = 0; i < ids.length; i += 12) {
-      const chunk = ids.slice(i, i + 12);
+    const warnings = [];
+    const serverIds = [];
+    for (const id of ids) {
+      const local = localJobs.get(id);
+      const shared = libraryJobs.get(id);
+      if (local && !shared && !local.persisted && isJobAccountMismatch(local)) {
+        removeJob(id);
+        deletedCount++;
+        warnings.push("任务 " + id + " 属于其他 H3 配置，仅从本地记录移除");
+      } else {
+        serverIds.push(id);
+      }
+    }
+    for (let i = 0; i < serverIds.length; i += 12) {
+      const chunk = serverIds.slice(i, i + 12);
+      const accountScopes = {};
+      for (const id of chunk) {
+        const scope = localJobs.get(id)?.accountScope || libraryJobs.get(id)?.accountScope || "";
+        if (scope) accountScopes[id] = scope;
+      }
       try {
-        const data = await post("/jobs/batch-delete", { ids: chunk });
+        const data = await post("/jobs/batch-delete", {
+          ids: chunk,
+          ...(Object.keys(accountScopes).length ? { accountScopes } : {})
+        });
         for (const id of data.deleted) removeJob(id);
         deletedCount += data.deleted.length;
-        failed.push(...data.failed);
+        for (const item of data.failed || []) {
+          if (item.partial && item.r2Deleted && !item.upstreamDeleted) {
+            libraryJobs.delete(item.id);
+            const existing = localJobs.get(item.id);
+            if (existing) {
+              localJobs.set(item.id, { ...existing, persisted: false, archiveState: "failed", archiveError: "R2 归档已删除，上游删除失败" });
+            }
+          }
+          failed.push(item);
+        }
+        for (const warn of data.warnings || []) warnings.push(warn.warning);
       } catch (error) {
         failed.push(...chunk.map((id) => ({ id, error: error.message })));
       }
@@ -4124,57 +4834,152 @@
     renderLibrary();
     schedulePoll();
     await refreshLibrary(true);
-    showNotice("已删除 " + deletedCount + " 条。" + (failed.length ? " " + failed.length + " 条删除失败：" + failed[0].error : ""), Boolean(failed.length));
+    const tail = failed.length
+      ? " " + failed.length + " 条删除失败：" + failed[0].error
+      : warnings.length ? " " + warnings[0] : "";
+    showNotice("已删除 " + deletedCount + " 条。" + tail, Boolean(failed.length));
   });
 
   async function runJobAction(job, action) {
     if (jobActions.has(job.id)) return;
-    if (action === "delete" && !confirm("删除这条任务及已保存的成片？")) return;
+    if ((action === "cancel" || action === "persist") && isJobAccountMismatch(job)) {
+      showNotice("该任务属于其他 H3 接口或卡密，请切回原配置后再" + (action === "cancel" ? "取消。" : "归档。"), true);
+      return;
+    }
+    if (action === "delete") {
+      const localOnlyMismatch = !job.persisted && isJobAccountMismatch(job);
+      const promptMsg = localOnlyMismatch
+        ? "该任务属于其他 H3 接口/卡密，仅从本地记录移除（不会删除原账号的上游任务），确认移除？"
+        : "删除这条任务及已保存的成片？";
+      if (!confirm(promptMsg)) return;
+      if (localOnlyMismatch) {
+        removeJob(job.id);
+        writeHistory();
+        renderLibrary();
+        schedulePoll();
+        showNotice("已从本地移除该条记录（原账号的上游任务未改动）。");
+        return;
+      }
+    }
     jobActions.add(job.id);
     showNotice("");
     renderLibrary();
     try {
       if (action === "delete") {
-        await request("/jobs/" + job.id, { method: "DELETE" });
-        removeJob(job.id);
-        writeHistory();
-        showNotice("已删除。");
+        const headers = job.accountScope ? { "X-H3-Account-Scope": job.accountScope } : undefined;
+        try {
+          const res = await request("/jobs/" + job.id, { method: "DELETE", headers });
+          removeJob(job.id);
+          writeHistory();
+          showNotice(res?.warning || "已删除。");
+        } catch (error) {
+          if (error?.partial && error.r2Deleted && !error.upstreamDeleted) {
+            libraryJobs.delete(job.id);
+            const current = localJobs.get(job.id) || job;
+            localJobs.set(job.id, {
+              ...current,
+              persisted: false,
+              archiveState: "failed",
+              archiveError: "R2 归档已删除，但上游任务删除失败"
+            });
+            writeHistory();
+            throw new Error("R2 归档已删除，但上游任务删除失败（" + error.message + "），可重试删除上游。");
+          }
+          throw error;
+        }
       } else if (action === "upscale") {
         const up = findUpscalePreset();
         if (!up) throw new Error("当前没有可用的超分预设。");
-        let pending = pendingUpscales.get(job.id);
-        if (!pending || pending.preset !== up.name) {
-          pending = { preset: up.name, key: crypto.randomUUID(), video: null };
-          pendingUpscales.set(job.id, pending);
-        }
-        if (!pending.video) {
+        const accountScope = currentAccountScope();
+        const fp = "upscale:" + accountScope + ":" + job.id + ":" + up.name;
+        let pending = findPendingSubmission({ kind: "upscale", sourceJobId: job.id, preset: up.name, accountScope });
+        let videoRef = pending?.payload?.video || null;
+        if (!videoRef) {
           showNotice("正在上传成片以进行超分…");
           const response = await fetch(mediaPath(job.id) + "?kind=video");
           if (!response.ok) throw new Error("无法读取成片（HTTP " + response.status + "）");
           const file = await readBoundedBlob(response, MAX_BYTES.video, "超分视频最大为 64 MB。", "video/mp4");
-          pending.video = await uploadAsset({ file, name: "video-" + job.id + ".mp4" }, "video");
+          videoRef = await uploadAsset({ file, name: "video-" + job.id + ".mp4" }, "video");
         }
-        const payload = { preset: up.name, video: pending.video, prompt: job.prompt, characterName: job.characterName };
+        const payload = { preset: up.name, video: videoRef, prompt: job.prompt };
+        if (!pending) {
+          const nowIso = new Date().toISOString();
+          pending = {
+            key: crypto.randomUUID(),
+            kind: "upscale",
+            state: "submitting",
+            accountScope,
+            baseUrl: status?.baseUrl || "",
+            fingerprint: fp,
+            sourceJobId: job.id,
+            preset: up.name,
+            prompt: job.prompt || "",
+            characterName: job.characterName || "",
+            payload,
+            assetMeta: {},
+            lastError: "",
+            createdAt: nowIso,
+            updatedAt: nowIso
+          };
+          pendingSubmissions.set(pending.key, pending);
+        } else {
+          pending.payload = payload;
+          pending.state = "submitting";
+          pending.updatedAt = new Date().toISOString();
+        }
+        writePendingSubmissions();
+        renderPendingSubmissions();
         try {
-          const created = await post("/jobs", { ...payload, idempotencyKey: pending.key });
-          pendingUpscales.delete(job.id);
-          updateJob(created, payload, job.characterName);
-          showNotice("超分任务已提交，正在后台生成。");
+          const created = await post("/jobs", {
+            ...payload,
+            ...(job.characterName ? { characterName: job.characterName } : {}),
+            idempotencyKey: pending.key
+          });
+          pendingSubmissions.delete(pending.key);
+          writePendingSubmissions();
+          updateJob(created, { ...payload, characterName: job.characterName }, job.characterName);
+          showNotice(created.replayed ? "已通过原幂等键恢复超分任务（未重复扣费）。" : "超分任务已提交，正在后台生成。");
         } catch (error) {
-          // 明确的 4xx 业务拒绝时释放缓存（如上传引用失效），网络/5xx/408/429 保留原引用与幂等键防重扣。
-          if (error?.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
-            pendingUpscales.delete(job.id);
+          // 明确的 4xx 业务拒绝时释放缓存（如上传引用失效），网络/5xx/408/409/429 保留原引用与幂等键防重扣。
+          if (isDefinitiveNonChargeError(error)) {
+            pendingSubmissions.delete(pending.key);
+          } else {
+            pending.state = "ambiguous";
+            pending.lastError = error.message;
+            pending.updatedAt = new Date().toISOString();
           }
+          writePendingSubmissions();
           throw error;
         }
       } else {
         const body = action === "persist" ? {
           ...(job.characterName ? { characterName: job.characterName } : {}),
-          ...(job.input ? { input: job.input } : {})
-        } : {};
-        const data = await post("/jobs/" + job.id + "/" + action, body);
-        updateJob(data, null, job.characterName);
-        showNotice(action === "persist" ? "已保存到 R2。" : "已取消该任务。");
+          ...(job.input ? { input: job.input } : {}),
+          ...(job.accountScope ? { accountScope: job.accountScope } : {})
+        } : {
+          ...(job.accountScope ? { accountScope: job.accountScope } : {})
+        };
+        try {
+          const data = await post("/jobs/" + job.id + "/" + action, body);
+          updateJob(data, null, job.characterName);
+          if (action === "persist" && dialog.open && selectedTab === "library") void refreshLibrary(true);
+          showNotice(action === "persist" ? "已保存到 R2。" : "已取消该任务。");
+        } catch (error) {
+          if (action === "persist") {
+            const current = localJobs.get(job.id);
+            if (current && !current.persisted) {
+              localJobs.set(job.id, {
+                ...current,
+                archiveState: "failed",
+                archiveError: error.message,
+                ...(error.status === 413 || error.code === "r2_disabled" ? { archivePermanentFail: true } : {}),
+                ...(error.status === 404 ? { status: "expired", hasVideo: false, archivePermanentFail: true } : {})
+              });
+              writeHistory();
+            }
+          }
+          throw error;
+        }
       }
     } catch (error) {
       showNotice(error.message, true);
@@ -4205,9 +5010,15 @@
     }
     meta.append(element("h3", "", name));
     if (job.characterName) meta.append(element("span", "char-tag", job.characterName));
+    const accountMismatch = isJobAccountMismatch(job);
+    const archiveFailed = Boolean(!job.persisted && job.status === "done" && job.archiveState === "failed");
     const labels = { pending: "排队中", running: "生成中", done: "已完成", failed: "失败", cancelled: "已取消", expired: "已过期" };
-    const stateText = job.persisted ? "已存 R2" : labels[job.status] || "状态未知";
-    const stateClass = job.status === "failed" ? "state error" : (job.persisted || job.status === "done") ? "state ok" : "state";
+    const stateText = job.persisted ? "已存 R2"
+      : accountMismatch ? "其他配置"
+      : archiveFailed ? "归档失败"
+      : labels[job.status] || "状态未知";
+    const stateClass = (job.status === "failed" || archiveFailed) ? "state error"
+      : (job.persisted || (job.status === "done" && !accountMismatch)) ? "state ok" : "state";
     heading.append(meta, element("span", stateClass, stateText));
     card.append(heading);
     if (job.prompt) {
@@ -4225,9 +5036,13 @@
         card.append(toggle);
       }
     }
+    if (accountMismatch) {
+      card.append(element("p", "hint", "该任务属于其他 H3 接口/卡密" + (job.baseUrl ? "（" + shortHost(job.baseUrl) + "）" : "") + "，请切回原配置后查询、取消或归档。"));
+    }
     if (job.progress && active(job)) card.append(element("p", "hint", job.progress));
     if (job.error && job.status === "failed") card.append(element("p", "error-text", job.error));
-    if (job.hasVideo) {
+    if (!job.persisted && job.archiveError) card.append(element("p", "error-text", "R2 归档失败：" + job.archiveError));
+    if (job.hasVideo && !accountMismatch) {
       const video = document.createElement("video");
       video.controls = true;
       video.playsInline = true;
@@ -4236,12 +5051,13 @@
       if (job.hasPoster) video.dataset.poster = mediaPath(job.id) + "?kind=poster";
       video.addEventListener("error", async () => {
         const previous = localJobs.get(job.id);
-        if (!status?.authenticated || jobActions.has(job.id) || !video.isConnected) return;
+        if (!status?.authenticated || jobActions.has(job.id) || !video.isConnected || isJobAccountMismatch(job)) return;
         try {
-          const result = await request("/jobs/" + job.id);
+          const headers = job.accountScope ? { "X-H3-Account-Scope": job.accountScope } : undefined;
+          const result = await request("/jobs/" + job.id, { headers });
           if (localJobs.get(job.id) === previous && !jobActions.has(job.id)) updateJob(result);
         } catch (error) {
-          if (error.status === 404 && localJobs.get(job.id) === previous && !jobActions.has(job.id)) {
+          if (error.status === 404 && !isJobAccountMismatch(job) && localJobs.get(job.id) === previous && !jobActions.has(job.id)) {
             libraryJobs.delete(job.id);
             localJobs.set(job.id, { ...job, status: "expired", hasVideo: false, persisted: false });
             writeHistory();
@@ -4252,22 +5068,24 @@
       card.append(video);
     }
     const actions = element("div", "row");
-    const actionButton = (label, cls, action, name) => {
+    const actionButton = (label, cls, action, name, disabled = false) => {
       const button = element("button", "btn sm " + cls, label);
       button.type = "button";
-      button.disabled = jobActions.has(job.id);
+      button.disabled = jobActions.has(job.id) || disabled;
       if (name) button.dataset.action = name;
       button.addEventListener("click", () => action(button));
       actions.append(button);
     };
-    if (job.hasVideo) {
+    if (job.hasVideo && !accountMismatch) {
       const link = element("a", "btn sm", "下载");
       link.href = mediaPath(job.id) + "?kind=video&download=1";
       link.download = "";
       actions.append(link);
-      if (status?.r2Enabled && !job.persisted) actionButton("存到 R2", "soft", () => runJobAction(job, "persist"));
+      if (status?.r2Enabled && !job.persisted) actionButton(archiveFailed ? "重试归档 R2" : "存到 R2", "soft", () => runJobAction(job, "persist"));
+    } else if (job.hasVideo && accountMismatch && status?.r2Enabled && !job.persisted) {
+      actionButton("存到 R2", "soft", () => runJobAction(job, "persist"), "persist", true);
     }
-    if (job.status === "done" && job.hasVideo) {
+    if (job.status === "done" && job.hasVideo && !accountMismatch) {
       actionButton("截帧续拍", "", (button) => captureVideoFrame(card, job, button));
       if (hasNextSegment) actionButton("尾帧接拍下一段", "soft", (button) => {
         const nextSeg = nextSeriesSegment(job);
@@ -4276,7 +5094,7 @@
       }, "next-part");
       if (findUpscalePreset()) actionButton("超分", "", () => runJobAction(job, "upscale"));
     }
-    if (active(job)) actionButton("取消", "danger", () => runJobAction(job, "cancel"));
+    if (active(job)) actionButton("取消", "danger", () => runJobAction(job, "cancel"), "cancel", accountMismatch);
     actionButton("再来一条", "", (button) => recompose(job, button));
     actionButton("删除", "danger", () => runJobAction(job, "delete"));
     card.append(actions);
@@ -4317,8 +5135,9 @@
       }
     }
 
+    renderPendingSubmissions();
     const emptyEl = $("#empty");
-    emptyEl.hidden = entries.size > 0;
+    emptyEl.hidden = entries.size > 0 || pendingSubmissions.size > 0;
     if (!entries.size && libraryFilterChar && libraryHasMore) {
       emptyEl.textContent = "最近一批归档中暂无「" + libraryFilterChar + "」的成片，可点下方继续扫描更早记录。";
     } else if (!entries.size && libraryQuery) {
@@ -4342,14 +5161,14 @@
     let position = container.firstChild;
     const sorted = Array.from(entries.values()).sort((a, b) => {
       if (active(a) !== active(b)) return active(a) ? -1 : 1;
-      return b.id - a.id;
+      return newestFirst(a, b);
     });
     const drafts = sorted.some((job) => job.series) ? readCharacterMap(STORAGE_KEYS.drafts) : {};
     for (const job of sorted) {
       const label = allPresets.find((item) => item.name === job.preset)?.label;
       const hasNextSegment = job.status === "done" && job.hasVideo && Boolean(nextSeriesSegment(job, drafts));
-      const key = JSON.stringify([job, label, jobActions.has(job.id), status?.r2Enabled, findUpscalePreset()?.name,
-        batchMode, batchDeleting, hasNextSegment]);
+      const key = JSON.stringify([job, label, jobActions.has(job.id), status?.r2Enabled, currentAccountScope(),
+        Boolean(status?.cardConfigured), findUpscalePreset()?.name, batchMode, batchDeleting, hasNextSegment]);
       let item = rendered.get(job.id);
       if (!item || item.key !== key) {
         const node = jobCard(job, hasNextSegment);
@@ -5100,6 +5919,7 @@
   loadPrefs();
   loadCachedPresets();
   loadHistory();
+  loadPendingSubmissions();
   renderComposer();
   renderLibrary();
   pendingGalleryHandoff = parseGalleryHandoff();

@@ -111,6 +111,7 @@
       border-radius: 20px 20px 0 0;
       box-shadow: var(--shadow);
     }
+    dialog:focus, dialog:focus-visible { outline: none; }
     dialog[open] { display: flex; flex-direction: column; }
     dialog::backdrop { background: var(--backdrop); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); }
     header {
@@ -147,22 +148,30 @@
     }
     .close:hover { background: var(--surface-2); color: var(--text); }
     .body {
+      --body-pad-b: calc(18px + env(safe-area-inset-bottom, 0px));
       min-height: 0;
       flex: 1 1 auto;
       overflow-y: auto;
       overscroll-behavior: contain;
-      padding: 12px max(14px, env(safe-area-inset-right)) calc(18px + env(safe-area-inset-bottom, 0px)) max(14px, env(safe-area-inset-left));
+      padding: 12px max(14px, env(safe-area-inset-right)) var(--body-pad-b) max(14px, env(safe-area-inset-left));
       display: flex;
       flex-direction: column;
       gap: 12px;
     }
     .tabs {
+      position: sticky;
+      top: 0;
+      z-index: 6;
       display: grid;
       grid-template-columns: repeat(3,minmax(0,1fr));
       gap: 4px;
       padding: 4px;
       border-radius: 12px;
-      background: var(--surface-2);
+      background: color-mix(in srgb, var(--surface-2) 88%, transparent);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid var(--line);
+      box-shadow: 0 4px 14px -10px rgba(15, 23, 42, 0.25);
     }
     .tabs button {
       min-height: 38px;
@@ -176,26 +185,85 @@
       align-items: center;
       justify-content: center;
       gap: 6px;
-      transition: background .15s ease, color .15s ease, box-shadow .15s ease;
+      transition: color .08s ease;
     }
     .tabs [aria-selected="true"] {
       background: var(--surface);
       color: var(--text);
-      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+    }
+    :host([data-theme="dark"]) .tabs [aria-selected="true"] {
+      background: #363744;
+      color: #ffffff;
+      box-shadow: inset 0 0 0 1px var(--line-strong), 0 2px 6px rgba(0, 0, 0, 0.36);
     }
     .tab-badge {
       min-width: 19px; height: 19px; padding: 0 5px; border-radius: 999px;
       background: var(--accent); color: var(--accent-text);
       font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center;
     }
+    #workspace {
+      display: grid;
+      gap: 12px;
+      min-width: 0;
+    }
     .card {
       background: var(--surface);
       border: 1px solid var(--line);
       border-radius: 14px;
-      padding: 12px;
+      padding: 13px;
       display: grid;
       gap: 10px;
       min-width: 0;
+    }
+    .card.conn-card {
+      padding: 10px 12px;
+    }
+    .compose-primary, .compose-side {
+      display: grid;
+      gap: 12px;
+      min-width: 0;
+      align-content: start;
+    }
+    .compose-sticky-bar {
+      position: sticky;
+      bottom: calc(-1 * var(--body-pad-b));
+      z-index: 5;
+      display: grid;
+      grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+      gap: 8px;
+      padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+      margin: 4px 0 calc(-1 * var(--body-pad-b));
+      border-radius: 14px 14px 0 0;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-bottom: 0;
+      box-shadow: 0 -10px 26px -14px rgba(15, 23, 42, 0.24);
+    }
+    .compose-sticky-bar .btn {
+      min-height: 44px;
+      white-space: normal;
+      text-align: center;
+    }
+    .fold-group {
+      display: grid;
+      min-width: 0;
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      background: var(--surface);
+      overflow: hidden;
+    }
+    .fold-group > details.fold {
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      padding: 9px 12px;
+    }
+    .fold-group > details.fold + details.fold {
+      border-top: 1px solid var(--line);
+    }
+    .fold-group > details.fold[open] {
+      background: color-mix(in srgb, var(--surface-2) 45%, var(--surface));
     }
     .conn-summary {
       display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
@@ -249,6 +317,10 @@
       font-size: 14px;
       transition: border-color .15s ease, box-shadow .15s ease;
     }
+    input:not([type=file]):not([type=checkbox])::placeholder, textarea::placeholder {
+      color: var(--muted);
+      opacity: 0.92;
+    }
     input:not([type=file]):not([type=checkbox]):focus, select:focus, textarea:focus {
       outline: none;
       border-color: var(--accent);
@@ -284,6 +356,12 @@
       color: var(--accent-text);
     }
     .btn.primary:hover:not(:disabled) { background: var(--accent-hover); color: var(--accent-text); }
+    .btn.primary:disabled {
+      opacity: 1;
+      background: var(--surface-2);
+      border-color: var(--line);
+      color: var(--muted);
+    }
     .btn.soft {
       background: var(--accent-soft);
       border-color: transparent;
@@ -299,18 +377,25 @@
     }
     .chip:hover:not(:disabled) { background: var(--accent); color: var(--accent-text); }
     .ai-box {
-      padding: 10px 12px;
-      border-radius: 12px;
+      padding: 12px;
+      border-radius: 14px;
       background: var(--surface);
       border: 1px solid var(--line);
       display: grid;
-      gap: 8px;
+      gap: 10px;
       min-width: 0;
+    }
+    .ai-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
     }
     .ai-grid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 7px;
+      gap: 8px;
     }
     .ai-grid > label:last-child:nth-child(odd) { grid-column: 1 / -1; }
     .ai-grid label { display: grid; gap: 3px; font-size: 11.5px; color: var(--muted); font-weight: 600; }
@@ -424,6 +509,14 @@
     .filter-pill.active { background: var(--accent); border-color: transparent; color: var(--accent-text); }
     .lib-tools { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px; align-items: center; }
     #lib-search { grid-column: 1 / -1; }
+    #empty {
+      padding: 32px 18px;
+      text-align: center;
+      border-radius: 14px;
+      border: 1px dashed var(--line-strong);
+      background: var(--surface);
+      font-size: 13px;
+    }
     .gallery-picker {
       display: grid; gap: 8px; padding: 10px;
       border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
@@ -499,7 +592,7 @@
     @media (min-width: 640px) {
       dialog {
         inset: 0 0 0 auto;
-        width: min(480px, 100vw);
+        width: min(500px, 100vw);
         max-height: none;
         height: 100%;
         border-radius: 18px 0 0 18px;
@@ -509,9 +602,17 @@
       header { padding-inline: 18px; }
       .body { padding-inline: 18px; }
     }
+    @media (min-width: 1024px) {
+      dialog {
+        width: min(560px, 100vw);
+      }
+    }
     #studio,
 #film-editor,
 #film-project,
+.film-main-col,
+.film-overview-col,
+.film-clips-col,
 #studio .fold-body,
 #studio .card,
 .film-stack,
@@ -520,89 +621,180 @@
   min-width: 0;
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
+  align-content: start;
 }
 #studio * {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+#studio {
+  margin-top: 2px;
+}
+.film-topbar {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.film-topbar-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+#film-list {
+  flex: 1 1 auto;
+  width: 0;
+  min-width: 0;
+}
+.film-health-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  width: fit-content;
+  max-width: 100%;
+}
+.film-health-pill:empty {
+  display: none;
+}
+.film-health-pill::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: none;
+  background: var(--muted);
+}
+.film-health-pill[data-state="online"] {
+  background: var(--success-soft);
+  color: var(--success);
+}
+.film-health-pill[data-state="online"]::before {
+  background: var(--success);
+}
+.film-health-pill[data-state="offline"] {
+  background: rgba(183, 118, 27, 0.14);
+  color: #9a5d0e;
+}
+:host([data-theme="dark"]) .film-health-pill[data-state="offline"] {
+  color: #f0b85e;
+}
+.film-health-pill[data-state="offline"]::before {
+  background: #d98218;
+}
 #studio label:not(.check-row) {
   display: grid;
-  gap: 6px;
-  font-size: 13px;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-2);
 }
 #studio .check-row {
   align-items: flex-start;
   white-space: normal;
-  line-height: 1.6;
+  line-height: 1.55;
 }
 #studio .check-row input {
   flex: none;
-  margin-top: 4px;
-}
-#studio .btn,
-#studio select,
-#studio input:not([type="checkbox"]),
-#studio summary {
-  min-height: 44px;
+  margin-top: 3px;
 }
 #studio .btn {
   white-space: normal;
 }
-#studio summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
 #studio .row {
   flex-wrap: wrap;
-}
-#film-list {
-  flex: 1;
-  width: 0;
 }
 #studio .film-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
+.film-subhead {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+.film-subhead:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
 #studio #film-summary {
   background: var(--surface);
-  border-color: var(--accent);
-  gap: 10px;
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  box-shadow: 0 8px 24px -16px rgba(90, 111, 240, 0.35);
+  gap: 11px;
 }
 #studio #film-count {
   color: var(--accent);
   font-weight: 700;
+  font-size: 13px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--accent-soft);
   font-variant-numeric: tabular-nums;
 }
 #film-track {
   display: flex;
   gap: 3px;
-  height: 14px;
+  height: 16px;
+  padding: 2px;
   overflow: hidden;
-  border-radius: 5px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
 }
 #film-track i {
   flex: 1;
+  border-radius: 3px;
   background: var(--accent);
+  transition: opacity 0.15s ease;
 }
 #film-track .short {
   flex: 0.5;
   background: var(--success);
 }
-#studio {
-  margin-top: 12px;
+.film-track-legend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--muted);
 }
-#film-health {
-  color: var(--text-2);
+.film-track-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.film-track-legend i {
+  display: inline-block;
+  width: 10px;
+  height: 6px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.film-track-legend i.short {
+  background: var(--success);
 }
 #film-status,
 .film-info {
-  border-radius: 9px;
+  border-radius: 10px;
   background: var(--accent-soft);
   padding: 10px 12px;
   color: var(--text);
   font-size: 13px;
+  line-height: 1.5;
   white-space: pre-wrap;
 }
 #film-status.error {
@@ -619,8 +811,9 @@
   width: 72px;
   height: 82px;
   border-radius: 8px;
-  object-fit: contain;
+  object-fit: cover;
   background: var(--surface-2);
+  border: 1px solid var(--line);
 }
 .film-thumbs a {
   display: grid;
@@ -636,14 +829,33 @@
 #studio video {
   display: block;
   width: 100%;
-  max-height: 320px;
+  max-height: 360px;
   border-radius: 10px;
-  background: #151519;
+  background: #0e1015;
 }
 #studio progress {
+  -webkit-appearance: none;
+  appearance: none;
   width: 100%;
+  height: 8px;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--surface-2);
   accent-color: var(--accent);
-  height: 12px;
+}
+#studio progress::-webkit-progress-bar {
+  background: var(--surface-2);
+  border-radius: 999px;
+}
+#studio progress::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+#studio progress::-moz-progress-bar {
+  background: var(--accent);
+  border-radius: 999px;
 }
 #studio .film-progress {
   display: grid;
@@ -651,9 +863,75 @@
 }
 #studio .film-text {
   white-space: pre-wrap;
-  max-height: 185px;
+  max-height: 200px;
   overflow: auto;
-  font-size: 13px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: var(--field);
+  border: 1px solid var(--line);
+}
+.film-clips-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 0;
+}
+.film-clips-head strong {
+  font-size: 13.5px;
+  color: var(--text);
+}
+.film-clip-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.film-clip-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.film-clip-idx {
+  display: inline-block;
+  min-width: 3ch;
+  color: var(--muted);
+}
+.film-clip-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.film-clip-badge.is-done {
+  background: var(--success-soft);
+  color: var(--success);
+}
+.film-clip-badge.is-warn {
+  background: var(--error-soft);
+  color: var(--error);
+}
+.film-clip-badge.is-ready {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.film-clip-divider {
+  height: 1px;
+  background: var(--line);
+  margin: 2px 0;
 }
 #studio .film-done {
   color: var(--success);
@@ -663,31 +941,40 @@
 }
 #studio .film-actions {
   display: flex;
-  gap: 8px;
+  gap: 7px;
   flex-wrap: wrap;
+  align-items: center;
+}
+#studio .film-actions .btn.danger:last-child {
+  margin-left: auto;
 }
 #studio #film-manual-box {
   display: grid;
   gap: 7px;
 }
 #studio .hint {
-  line-height: 1.6;
+  line-height: 1.55;
 }
 #studio .fold summary {
   white-space: normal;
 }
-#studio .fold summary::after {
-  content: "＋";
-  margin-left: 8px;
-}
-#studio .fold[open] > summary::after {
-  content: "−";
+
+@media (max-width: 639px) {
+  #studio .btn,
+  #studio select,
+  #studio input:not([type="checkbox"]),
+  #studio summary {
+    min-height: 44px;
+  }
+  #studio .film-grid {
+    gap: 8px;
+  }
 }
 
 :host([data-standalone]) dialog {
   inset: 0;
   margin: auto;
-  width: min(820px, 100vw);
+  width: min(1160px, 100vw);
   max-width: 100vw;
   height: 100dvh;
   max-height: 100dvh;
@@ -695,33 +982,108 @@
   border-radius: 0;
 }
 :host([data-standalone]) dialog::backdrop {
-  background: #121922;
+  background: #e9edf4;
   backdrop-filter: none;
 }
-:host([data-standalone]) header {
-  padding: 14px 22px;
+:host([data-standalone][data-theme="dark"]) dialog::backdrop {
+  background: #0d0e12;
 }
-:host([data-standalone]) #studio .card {
-  padding: 16px;
+:host([data-standalone]) header {
+  padding: 12px 20px;
+}
+:host([data-standalone]) #studio .card,
+:host([data-standalone]) #compose .card {
+  padding: 15px 16px;
 }
 :host([data-standalone]) .tabs button {
-  min-height: 44px;
+  min-height: 40px;
 }
 :host([data-standalone]) #studio .hint {
-  font-size: 13px;
+  font-size: 12.5px;
 }
 :host([data-standalone]) .body {
   overscroll-behavior: contain;
 }
 @media (min-width: 740px) {
   :host([data-standalone]) .body {
-    padding: 22px 40px 28px;
+    --body-pad-b: 28px;
+    padding: 16px 28px var(--body-pad-b);
   }
   :host([data-standalone]) header {
-    padding-inline: 40px;
+    padding-inline: 28px;
+  }
+  :host([data-standalone]) .film-topbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+  :host([data-standalone]) .lib-tools {
+    grid-template-columns: minmax(160px, 220px) minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+  :host([data-standalone]) #lib-search {
+    grid-column: auto;
+    order: 2;
+  }
+  :host([data-standalone]) #lib-batch-toggle {
+    order: 3;
   }
   :host([data-standalone]) #studio .film-grid {
+    gap: 12px;
+  }
+  :host([data-standalone]) .ai-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  :host([data-standalone]) .ai-grid > label:last-child:nth-child(odd) {
+    grid-column: span 1;
+  }
+}
+@media (min-width: 960px) {
+  :host([data-standalone]) dialog {
+    height: calc(100dvh - 28px);
+    max-height: calc(100dvh - 28px);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+  }
+  :host([data-standalone]) .body {
+    --body-pad-b: 28px;
+    padding: 18px 32px var(--body-pad-b);
+  }
+  :host([data-standalone]) header {
+    padding-inline: 32px;
+  }
+  :host([data-standalone]) #film-editor {
+    grid-template-columns: minmax(0, 1.38fr) minmax(320px, 0.92fr);
     gap: 16px;
+    align-items: start;
+  }
+  :host([data-standalone]) #film-summary {
+    position: sticky;
+    top: 58px;
+  }
+  :host([data-standalone]) #film-project {
+    grid-template-columns: minmax(320px, 0.92fr) minmax(0, 1.38fr);
+    gap: 16px;
+    align-items: start;
+  }
+  :host([data-standalone]) .film-overview-col {
+    position: sticky;
+    top: 58px;
+  }
+  :host([data-standalone]) #job-form {
+    grid-template-columns: minmax(0, 1.38fr) minmax(300px, 0.92fr);
+    gap: 14px 16px;
+    align-items: start;
+  }
+  :host([data-standalone]) .compose-side {
+    position: sticky;
+    top: 58px;
+  }
+  :host([data-standalone]) .compose-sticky-bar {
+    grid-column: 1 / -1;
+  }
+  :host([data-standalone]) #jobs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
   }
 }
 
@@ -734,14 +1096,14 @@
 
   const DRAWER_HTML = `
     <style>${DRAWER_STYLES}</style>
-    <dialog aria-labelledby="title">
+    <dialog aria-labelledby="title" tabindex="-1">
       <header>
         <div class="head-title">
           <span class="head-icon">${FILM_ICON_SVG}</span>
           <h2 id="title">H3 视频</h2>
           <span class="conn-pill" id="conn-pill" hidden></span>
         </div>
-        <button class="close" type="button" aria-label="关闭" autofocus>×</button>
+        <button class="close" type="button" aria-label="关闭">×</button>
       </header>
       <div class="body">
         <p class="hint" id="loading" role="status">正在连接 H3 服务…</p>
@@ -762,81 +1124,91 @@
           <p class="notice" id="notice" role="status" aria-live="polite" hidden></p>
           <p class="notice error" id="storage-warning" role="alert" hidden></p>
           <section id="studio" role="tabpanel" aria-labelledby="studio-tab" hidden>
-  <div class="row"><select aria-label="切换长片项目" id="film-list"><option value="">＋ 新建长片</option></select><button class="btn" type="button" id="film-refresh">刷新</button></div>
-  <div id="film-health" class="hint"></div>
+  <div class="film-topbar">
+    <div class="film-topbar-controls">
+      <select aria-label="切换长片项目" id="film-list"><option value="">＋ 新建长片</option></select>
+      <button class="btn" type="button" id="film-refresh">刷新</button>
+    </div>
+    <div id="film-health" class="film-health-pill" data-state="idle"></div>
+  </div>
   <div id="film-status" role="status" hidden></div>
   <div id="film-project" hidden></div>
   <div id="film-editor">
-    <div class="card">
-      <div class="field-head"><strong>剧情与镜头</strong><button type="button" class="btn sm soft" id="film-import">从创作页带入</button></div>
-      <input id="film-title" aria-label="片名" maxlength="80" placeholder="给这部片起个名字">
-      <textarea id="film-story" rows="4" maxlength="24000" aria-label="长片剧情" placeholder="选择聊天剧情后从创作页带入，或在此输入故事、角色设定和画面风格。"></textarea>
-      <div class="film-grid">
-        <label>总时长<select id="film-length"><option value="30">30 秒</option><option value="60">1 分钟</option><option value="90">90 秒</option><option value="120">2 分钟</option><option value="180">3 分钟</option><option value="240">4 分钟</option><option value="300" selected>5 分钟</option></select></label>
-        <label>执行方式<select id="film-mode"><option value="sample">先看两段样片</option><option value="auto">全自动合片</option><option value="review">逐段确认</option></select></label>
+    <div class="film-main-col">
+      <div class="card">
+        <div class="field-head"><strong>剧情与镜头</strong><button type="button" class="btn sm soft" id="film-import">从创作页带入</button></div>
+        <input id="film-title" aria-label="片名" maxlength="80" placeholder="给这部片起个名字">
+        <textarea id="film-story" rows="4" maxlength="24000" aria-label="长片剧情" placeholder="选择聊天剧情后从创作页带入，或在此输入故事、角色设定和画面风格。"></textarea>
+        <div class="film-grid">
+          <label>总时长<select id="film-length"><option value="30">30 秒</option><option value="60">1 分钟</option><option value="90">90 秒</option><option value="120">2 分钟</option><option value="180">3 分钟</option><option value="240">4 分钟</option><option value="300" selected>5 分钟</option></select></label>
+          <label>执行方式<select id="film-mode"><option value="sample">先看两段样片</option><option value="auto">全自动合片</option><option value="review">逐段确认</option></select></label>
+        </div>
+        <label>视频预设和单段时长<select id="film-preset"></select></label>
+        <label id="film-mix-box" hidden>中段节奏<select id="film-mix"></select></label>
+        <label class="check-row"><input type="checkbox" checked id="film-continuity">同一场景使用上一段的清晰尾帧接拍</label>
+        <label class="check-row"><input type="checkbox" id="film-manual">使用写好的逐段剧本，跳过 AI 分镜</label>
+        <div id="film-manual-box" hidden>
+          <button type="button" id="film-parts" class="btn sm">导入已生成的分部剧本</button>
+          <p class="hint">每段之间独占一行写 ===，切场段首可加 [切场]。段数需与目标一致。</p>
+          <textarea id="film-scripts" rows="6" aria-label="逐段剧本"></textarea>
+        </div>
       </div>
-      <label>视频预设和单段时长<select id="film-preset"></select></label>
-      <label id="film-mix-box" hidden>中段节奏<select id="film-mix"></select></label>
-      <label class="check-row"><input type="checkbox" checked id="film-continuity">同一场景使用上一段的清晰尾帧接拍</label>
-      <label class="check-row"><input type="checkbox" id="film-manual">使用写好的逐段剧本，跳过 AI 分镜</label>
-      <div id="film-manual-box" hidden>
-        <button type="button" id="film-parts" class="btn sm">导入已生成的分部剧本</button>
-        <p class="hint">每段之间独占一行写 ===，切场段首可加 [切场]。段数需与目标一致。</p>
-        <textarea id="film-scripts" rows="6" aria-label="逐段剧本"></textarea>
+      <div class="fold-group">
+        <details class="fold" id="film-connections">
+          <summary>分镜与图片模型</summary>
+          <div class="fold-body">
+            <div class="film-subhead">分镜与可选的看图复核</div>
+            <button class="btn sm" id="film-read-chat" type="button">载入当前分镜连接</button>
+            <p class="hint">仅在你点击后读取当前模型设置。请核对地址，后台只支持公网 HTTPS。</p>
+            <input id="film-chat-url" type="url" placeholder="API 根地址，如 https://api.example.com/v1" aria-label="长片分镜地址" autocomplete="off">
+            <input id="film-chat-key" type="password" autocomplete="off" placeholder="API Key" aria-label="长片分镜密钥">
+            <input id="film-chat-model" placeholder="输入或选择分镜模型" aria-label="长片分镜模型">
+            <div id="film-chat-catalog"></div>
+            <label class="check-row"><input type="checkbox" id="film-validate">每段用视觉模型检查人物与道具，另计请求</label>
+            <div class="film-subhead">生成参考图</div>
+            <select id="film-type" aria-label="图片协议"><option value="gpt">GPT Image</option><option value="seedream">豆包 Seedream 5.5</option></select>
+            <input id="film-img-url" type="url" placeholder="图片 API 根地址" aria-label="图片 API 地址" autocomplete="off" value="https://api.openai.com/v1">
+            <input id="film-img-key" type="password" autocomplete="off" placeholder="图片 API Key" aria-label="图片密钥">
+            <input id="film-img-model" placeholder="输入或选择图片模型 ID" aria-label="图片模型 ID">
+            <div id="film-img-catalog"></div>
+            <p class="hint">模型可手填。长片页密钥不写入浏览器存储。项目授权后连接会加密交给后台。</p>
+            <button class="btn sm danger" id="film-forget" type="button">清空长片页密钥</button>
+          </div>
+        </details>
+        <details class="fold" id="film-images">
+          <summary>参考图与角色一致性</summary>
+          <div class="fold-body">
+            <label class="check-row"><input type="checkbox" id="film-refs">带入创作页参考图，最多 4 张</label>
+            <div class="film-thumbs" id="film-thumbs"></div>
+            <p class="hint">勾选后会将这些图发给视频服务。补图时首图也会发给图片服务用于编辑。请先在创作页移除无关图片。</p>
+            <div class="row" id="film-roles">
+              <label class="check-row"><input type="checkbox" value="主角正面面部特写">面部</label>
+              <label class="check-row"><input type="checkbox" value="角色全身及完整服装">服装</label>
+              <label class="check-row"><input type="checkbox" value="主要场景，无人物">场景</label>
+              <label class="check-row"><input type="checkbox" value="关键道具特写">道具</label>
+            </div>
+            <p class="hint">勾选缺少的图，开拍后逐张生成。未勾选时不会自动调用图片模型。</p>
+            <textarea id="film-photo-prompt" rows="2" aria-label="单张参考图描述" placeholder="单独试画一张，写下人物、构图或编辑要求"></textarea>
+            <button class="btn" id="film-draw" type="button">生成一张并加入创作页 · 可能计费</button>
+            <div id="film-drawn" class="row"></div>
+          </div>
+        </details>
+        <details class="fold"><summary>费用与预算上限</summary><div class="fold-body">
+          <p class="hint">填写统一币种或点数的预算单价。留空仅限制次数。实际费用以上游账单为准。</p>
+          <div class="film-grid">
+            <label>视频 / 段<input type="number" min="0" step="any" id="cost-video"></label>
+            <label id="film-short-price" hidden>15 秒短段 / 段<input type="number" min="0" step="any" id="cost-short"></label>
+            <label>图片 / 张<input type="number" min="0" step="any" id="cost-images"></label>
+            <label>分镜或复核 / 次<input type="number" min="0" step="any" id="cost-text"></label>
+            <label>预计费用上限<input type="number" min="0" step="any" id="film-budget"></label>
+          </div>
+        </div></details>
       </div>
     </div>
-    <details class="fold" id="film-connections">
-      <summary>分镜与图片模型</summary>
-      <div class="fold-body">
-        <strong>分镜与可选的看图复核</strong>
-        <button class="btn sm" id="film-read-chat" type="button">载入当前分镜连接</button>
-        <p class="hint">仅在你点击后读取当前模型设置。请核对地址，后台只支持公网 HTTPS。</p>
-        <input id="film-chat-url" type="url" placeholder="API 根地址，如 https://api.example.com/v1" aria-label="长片分镜地址" autocomplete="off">
-        <input id="film-chat-key" type="password" autocomplete="off" placeholder="API Key" aria-label="长片分镜密钥">
-        <input id="film-chat-model" placeholder="输入或选择分镜模型" aria-label="长片分镜模型">
-        <div id="film-chat-catalog"></div>
-        <label class="check-row"><input type="checkbox" id="film-validate">每段用视觉模型检查人物与道具，另计请求</label>
-        <strong>生成参考图</strong>
-        <select id="film-type" aria-label="图片协议"><option value="gpt">GPT Image</option><option value="seedream">豆包 Seedream 5.5</option></select>
-        <input id="film-img-url" type="url" placeholder="图片 API 根地址" aria-label="图片 API 地址" autocomplete="off" value="https://api.openai.com/v1">
-        <input id="film-img-key" type="password" autocomplete="off" placeholder="图片 API Key" aria-label="图片密钥">
-        <input id="film-img-model" placeholder="输入或选择图片模型 ID" aria-label="图片模型 ID">
-        <div id="film-img-catalog"></div>
-        <p class="hint">模型可手填。长片页密钥不写入浏览器存储。项目授权后连接会加密交给后台。</p>
-        <button class="btn sm danger" id="film-forget" type="button">清空长片页密钥</button>
-      </div>
-    </details>
-    <details class="fold" id="film-images">
-      <summary>参考图与角色一致性</summary>
-      <div class="fold-body">
-        <label class="check-row"><input type="checkbox" id="film-refs">带入创作页参考图，最多 4 张</label>
-        <div class="film-thumbs" id="film-thumbs"></div>
-        <p class="hint">勾选后会将这些图发给视频服务。补图时首图也会发给图片服务用于编辑。请先在创作页移除无关图片。</p>
-        <div class="row" id="film-roles">
-          <label class="check-row"><input type="checkbox" value="主角正面面部特写">面部</label>
-          <label class="check-row"><input type="checkbox" value="角色全身及完整服装">服装</label>
-          <label class="check-row"><input type="checkbox" value="主要场景，无人物">场景</label>
-          <label class="check-row"><input type="checkbox" value="关键道具特写">道具</label>
-        </div>
-        <p class="hint">勾选缺少的图，开拍后逐张生成。未勾选时不会自动调用图片模型。</p>
-        <textarea id="film-photo-prompt" rows="2" aria-label="单张参考图描述" placeholder="单独试画一张，写下人物、构图或编辑要求"></textarea>
-        <button class="btn" id="film-draw" type="button">生成一张并加入创作页 · 可能计费</button>
-        <div id="film-drawn" class="row"></div>
-      </div>
-    </details>
-    <details class="fold"><summary>费用与预算上限</summary><div class="fold-body">
-      <p class="hint">填写统一币种或点数的预算单价。留空仅限制次数。实际费用以上游账单为准。</p>
-      <div class="film-grid">
-        <label>视频 / 段<input type="number" min="0" step="any" id="cost-video"></label>
-        <label id="film-short-price" hidden>15 秒短段 / 段<input type="number" min="0" step="any" id="cost-short"></label>
-        <label>图片 / 张<input type="number" min="0" step="any" id="cost-images"></label>
-        <label>分镜或复核 / 次<input type="number" min="0" step="any" id="cost-text"></label>
-        <label>预计费用上限<input type="number" min="0" step="any" id="film-budget"></label>
-      </div>
-    </div></details>
     <div class="card" id="film-summary">
       <div class="field-head"><strong id="film-duration"></strong><span id="film-count"></span></div>
       <div id="film-track" aria-hidden="true"></div>
+      <div class="film-track-legend" aria-hidden="true"><span><i></i>标准段</span><span><i class="short"></i>15 秒混排短段</span></div>
       <p class="hint" id="film-breakdown"></p>
       <p class="hint" id="film-targets"></p>
       <label class="check-row"><input type="checkbox" id="film-consent">我确认发送上述剧情和素材，并授权后台在次数上限内执行，最多 7 天。</label>
@@ -848,7 +1220,7 @@
 
 
           <section id="compose" role="tabpanel" aria-labelledby="compose-tab" style="display:grid;gap:12px;">
-            <div class="card" id="conn-box">
+            <div class="card conn-card" id="conn-box">
               <div class="conn-summary" id="conn-summary" hidden>
                 <div class="conn-info">
                   <span class="dot ok"></span>
@@ -891,46 +1263,51 @@
             </div>
 
             <form id="job-form">
-              <div class="field">
-                <label for="preset">视频预设</label>
-                <select id="preset" required></select>
-                <p class="hint" id="preset-info" hidden></p>
-              </div>
+              <div class="compose-primary">
+                <div class="card">
+                  <div class="field">
+                    <label for="preset">视频预设</label>
+                    <select id="preset" required></select>
+                    <p class="hint" id="preset-info" hidden></p>
+                  </div>
 
-              <div class="field">
-                <div class="field-head">
-                  <label for="prompt">视频提示词</label>
-                  <span class="hint" id="prompt-count"></span>
+                  <div class="field">
+                    <div class="field-head">
+                      <label for="prompt">视频提示词</label>
+                      <span class="hint" id="prompt-count"></span>
+                    </div>
+                    <textarea id="prompt" rows="5" placeholder="描述画面、动作、运镜与声音，或点下方「AI 生成分镜」忠实转译当前剧情"></textarea>
+                    <div class="row" id="lint-bar" hidden></div>
+                    <details class="fold" id="timeline-preview" hidden>
+                      <summary>镜头时间轴</summary>
+                      <div class="fold-body" id="timeline-content"></div>
+                    </details>
+                    <div class="row" id="refine-bar" hidden>
+                      <button class="btn sm soft" id="refine-continue" type="button" hidden>继续补全</button>
+                      <button class="btn sm soft" id="refine-autofix" type="button" hidden>按体检项自动修复</button>
+                      <button class="btn sm" id="refine-trim" type="button">压缩字数</button>
+                      <button class="btn sm" id="refine-dialogue" type="button">润色台词</button>
+                      <button class="btn sm" id="refine-liveness" type="button">防呆滞/闭嘴</button>
+                      <button class="btn sm" id="refine-camera" type="button">强运镜</button>
+                      <button class="btn sm" id="refine-audio" type="button">升声景</button>
+                      <input id="refine-input" type="text" aria-label="局部微调指令" placeholder="局部微调指令，如：把 Shot 3 改近景特写、雨下大一点">
+                      <button class="btn sm" id="refine-apply" type="button">微调</button>
+                    </div>
+                    <div class="row" id="mentions" hidden></div>
+                  </div>
                 </div>
-                <textarea id="prompt" rows="5" placeholder="描述画面、动作、运镜与声音，或点下方「AI 生成分镜」忠实转译当前剧情"></textarea>
-                <div class="row" id="lint-bar" hidden></div>
-                <details class="fold" id="timeline-preview" hidden>
-                  <summary>镜头时间轴</summary>
-                  <div class="fold-body" id="timeline-content"></div>
-                </details>
-                <div class="row" id="refine-bar" hidden>
-                  <button class="btn sm soft" id="refine-continue" type="button" hidden>继续补全</button>
-                  <button class="btn sm soft" id="refine-autofix" type="button" hidden>按体检项自动修复</button>
-                  <button class="btn sm" id="refine-trim" type="button">压缩字数</button>
-                  <button class="btn sm" id="refine-dialogue" type="button">润色台词</button>
-                  <button class="btn sm" id="refine-liveness" type="button">防呆滞/闭嘴</button>
-                  <button class="btn sm" id="refine-camera" type="button">强运镜</button>
-                  <button class="btn sm" id="refine-audio" type="button">升声景</button>
-                  <input id="refine-input" type="text" aria-label="局部微调指令" placeholder="局部微调指令，如：把 Shot 3 改近景特写、雨下大一点">
-                  <button class="btn sm" id="refine-apply" type="button">微调</button>
-                </div>
-                <div class="row" id="mentions" hidden></div>
-              </div>
 
-              <div class="ai-box">
-                <div class="row">
-                  <button class="btn soft" id="compile" type="button">✨ AI 生成分镜</button>
-                  <select id="compile-model" aria-label="AI 分镜模型" style="width:auto;min-height:36px;padding:4px 8px;font-size:12.5px;">
-                    <option value="current">当前模型</option>
-                    <option value="fast">快速模型</option>
-                  </select>
-                  <button class="btn sm" id="undo-compile" type="button" hidden>撤销</button>
-                </div>
+                <div class="ai-box">
+                  <div class="ai-head">
+                    <div class="row">
+                      <button class="btn soft" id="compile" type="button">✨ AI 生成分镜</button>
+                      <select id="compile-model" aria-label="AI 分镜模型" style="width:auto;min-height:36px;padding:4px 8px;font-size:12.5px;">
+                        <option value="current">当前模型</option>
+                        <option value="fast">快速模型</option>
+                      </select>
+                      <button class="btn sm" id="undo-compile" type="button" hidden>撤销</button>
+                    </div>
+                  </div>
                 <div class="ai-grid">
                   <label>还原策略
                     <select id="opt-fidelity">
@@ -1024,34 +1401,36 @@
                     <button class="btn sm" id="dlg-add-images" type="button"></button>
                   </div>
                 </div>
-                <details class="fold" id="bible-box">
-                  <summary>角色视觉档案与三视图（可选，跨视频锁脸锁衣）</summary>
-                  <div class="fold-body">
-                    <textarea id="bible-text" rows="3" aria-label="角色视觉档案" placeholder="英文视觉外貌、身高体格、默认服装与声线锚点，保存后跨视频自动复用"></textarea>
-                    <div class="row">
-                      <button class="btn sm" id="bible-extract" type="button">从角色卡提炼</button>
-                      <button class="btn sm soft" id="bible-extract-vision" type="button">从参考图提取档案</button>
-                      <button class="btn sm" id="bible-clear" type="button">清空</button>
+                <div class="fold-group">
+                  <details class="fold" id="bible-box">
+                    <summary>角色视觉档案与三视图（可选，跨视频锁脸锁衣）</summary>
+                    <div class="fold-body">
+                      <textarea id="bible-text" rows="3" aria-label="角色视觉档案" placeholder="英文视觉外貌、身高体格、默认服装与声线锚点，保存后跨视频自动复用"></textarea>
+                      <div class="row">
+                        <button class="btn sm" id="bible-extract" type="button">从角色卡提炼</button>
+                        <button class="btn sm soft" id="bible-extract-vision" type="button">从参考图提取档案</button>
+                        <button class="btn sm" id="bible-clear" type="button">清空</button>
+                      </div>
+                      <div class="row">
+                        <select id="profile-variant" aria-label="角色形态"></select>
+                        <input id="profile-variant-name" type="text" aria-label="新形态名" placeholder="新形态名（如：战损/礼服）" style="flex:1 1 110px;min-height:32px;font-size:12.5px;">
+                        <button class="btn sm" id="profile-add-variant" type="button">+ 形态</button>
+                        <button class="btn sm danger" id="profile-del-variant" type="button">删形态</button>
+                      </div>
+                      <div id="profile-slots"></div>
+                      <div class="row">
+                        <label class="check-row"><input id="profile-auto-load" type="checkbox"><span>进入角色自动载入三视图</span></label>
+                        <button class="btn sm soft" id="profile-load-refs" type="button">载入本形态三视图</button>
+                      </div>
                     </div>
-                    <div class="row">
-                      <select id="profile-variant" aria-label="角色形态"></select>
-                      <input id="profile-variant-name" type="text" aria-label="新形态名" placeholder="新形态名（如：战损/礼服）" style="flex:1 1 110px;min-height:32px;font-size:12.5px;">
-                      <button class="btn sm" id="profile-add-variant" type="button">+ 形态</button>
-                      <button class="btn sm danger" id="profile-del-variant" type="button">删形态</button>
+                  </details>
+                  <details class="fold" id="recipe-box">
+                    <summary>精选 H3 镜头配方（官方/社区实测 · 8 套）</summary>
+                    <div class="fold-body">
+                      <div class="recipe-list" id="recipe-list"></div>
                     </div>
-                    <div id="profile-slots"></div>
-                    <div class="row">
-                      <label class="check-row"><input id="profile-auto-load" type="checkbox"><span>进入角色自动载入三视图</span></label>
-                      <button class="btn sm soft" id="profile-load-refs" type="button">载入本形态三视图</button>
-                    </div>
-                  </div>
-                </details>
-                <details class="fold" id="recipe-box">
-                  <summary>精选 H3 镜头配方（官方/社区实测 · 8 套）</summary>
-                  <div class="fold-body">
-                    <div class="recipe-list" id="recipe-list"></div>
-                  </div>
-                </details>
+                  </details>
+                </div>
                 <div class="field" id="beat-sheet-box" hidden>
                   <div class="row"><button class="btn sm soft" id="gen-beats" type="button">✨ 先出中文分部大纲</button></div>
                   <textarea id="beat-sheet" rows="4" aria-label="中文分部大纲" placeholder="先用中文大纲核对节奏与伏笔，再按所选格式逐部生成分镜"></textarea>
@@ -1063,120 +1442,129 @@
                   </div>
                   <div id="parts-list"></div>
                 </div>
-                <details class="fold" id="director-extra-box">
-                  <summary>自定义追加导演指令（可选）</summary>
-                  <div class="fold-body">
-                    <textarea id="director-extra" rows="2" aria-label="自定义追加导演指令" placeholder="可选：补充画风偏好、镜头禁忌或固定口吻，自动追加到导演协议末尾"></textarea>
-                    <div class="row"><button class="btn sm" id="director-extra-clear" type="button">清空</button></div>
-                  </div>
-                </details>
-                <details class="fold" id="custom-ai-box">
-                  <summary id="custom-ai-summary">独立分镜 API 设置（可选，默认复用 RP-Hub）</summary>
-                  <div class="fold-body">
-                    <label class="check-row">
-                      <input id="custom-ai-enabled" type="checkbox">
-                      <span>启用独立分镜 API（绕过主聊天模型或跨域限制）</span>
-                    </label>
-                    <div class="field">
-                      <label for="custom-ai-url">API 基础地址</label>
-                      <input id="custom-ai-url" type="url" placeholder="https://api.example.com/v1" autocomplete="off">
+                <div class="fold-group">
+                  <details class="fold" id="director-extra-box">
+                    <summary>自定义追加导演指令（可选）</summary>
+                    <div class="fold-body">
+                      <textarea id="director-extra" rows="2" aria-label="自定义追加导演指令" placeholder="可选：补充画风偏好、镜头禁忌或固定口吻，自动追加到导演协议末尾"></textarea>
+                      <div class="row"><button class="btn sm" id="director-extra-clear" type="button">清空</button></div>
                     </div>
-                    <div class="field">
-                      <label for="custom-ai-key">API 密钥</label>
-                      <input id="custom-ai-key" type="password" placeholder="sk-..." autocomplete="off">
+                  </details>
+                  <details class="fold" id="custom-ai-box">
+                    <summary id="custom-ai-summary">独立分镜 API 设置（可选，默认复用 RP-Hub）</summary>
+                    <div class="fold-body">
+                      <label class="check-row">
+                        <input id="custom-ai-enabled" type="checkbox">
+                        <span>启用独立分镜 API（绕过主聊天模型或跨域限制）</span>
+                      </label>
+                      <div class="field">
+                        <label for="custom-ai-url">API 基础地址</label>
+                        <input id="custom-ai-url" type="url" placeholder="https://api.example.com/v1" autocomplete="off">
+                      </div>
+                      <div class="field">
+                        <label for="custom-ai-key">API 密钥</label>
+                        <input id="custom-ai-key" type="password" placeholder="sk-..." autocomplete="off">
+                      </div>
+                      <div class="field">
+                        <label for="custom-ai-model">模型名称</label>
+                        <input id="custom-ai-model" type="text" placeholder="输入或从列表选择" autocomplete="off">
+                        <div id="custom-catalog"></div>
+                      </div>
+                      <label class="check-row"><input id="custom-ai-omit-temp" type="checkbox"><span>不发送 temperature（兼容推理模型）</span></label>
+                      <div class="field"><label for="custom-ai-max-tokens">最大输出 Token（可选，留空由接口默认）</label><input id="custom-ai-max-tokens" type="number" min="256" max="65536" placeholder="例如 4096 / 8192"></div>
+                      <label class="check-row"><input id="custom-ai-proxy" type="checkbox"><span>经由站点服务端转发分镜请求（解决浏览器跨域 CORS）</span></label>
+                      <div class="row">
+                        <button class="btn sm danger" id="custom-ai-clear" type="button">清空并复用 RP-Hub</button>
+                      </div>
                     </div>
-                    <div class="field">
-                      <label for="custom-ai-model">模型名称</label>
-                      <input id="custom-ai-model" type="text" placeholder="输入或从列表选择" autocomplete="off">
-                      <div id="custom-catalog"></div>
+                  </details>
+                  <details class="fold" id="debug-box" hidden>
+                    <summary>最近一次分镜请求调试</summary>
+                    <div class="fold-body"><p class="hint" id="debug-meta"></p><pre id="debug-payload"></pre><div class="row"><button class="btn sm" id="debug-copy" type="button">复制脱敏请求</button></div></div>
+                  </details>
+                </div>
+              </div>
+              </div>
+
+              <div class="compose-side">
+                <div class="card">
+                  <div class="field">
+                    <div class="field-head">
+                      <span class="field-label">参考图（点图下标签可切用途）</span>
+                      <span class="hint" id="ref-count"></span>
                     </div>
-                    <label class="check-row"><input id="custom-ai-omit-temp" type="checkbox"><span>不发送 temperature（兼容推理模型）</span></label>
-                    <div class="field"><label for="custom-ai-max-tokens">最大输出 Token（可选，留空由接口默认）</label><input id="custom-ai-max-tokens" type="number" min="256" max="65536" placeholder="例如 4096 / 8192"></div>
-                    <label class="check-row"><input id="custom-ai-proxy" type="checkbox"><span>经由站点服务端转发分镜请求（解决浏览器跨域 CORS）</span></label>
+                    <div id="refs" class="refs"></div>
                     <div class="row">
-                      <button class="btn sm danger" id="custom-ai-clear" type="button">清空并复用 RP-Hub</button>
+                      <button class="btn sm" id="add-avatar" type="button" hidden>+ 角色头像</button>
+                      <button class="btn sm" id="add-user-avatar" type="button" hidden>+ 我的头像</button>
+                      <button class="btn sm" id="pick-gallery" type="button" aria-controls="gallery-picker" aria-expanded="false">+ 图库选图</button>
+                      <label class="btn sm photo" id="photo-label">从相册选图<input id="photos" type="file" accept="image/*" multiple aria-label="从相册选图"></label>
+                    </div>
+                    <div class="gallery-picker" id="gallery-picker" hidden>
+                      <div class="row">
+                        <button class="filter-pill" id="gallery-char" type="button">当前角色</button>
+                        <button class="filter-pill" id="gallery-all" type="button">全部角色</button>
+                        <button class="btn sm" id="gallery-refresh" type="button">刷新</button>
+                        <button class="btn sm" id="gallery-close" type="button">完成</button>
+                      </div>
+                      <p class="hint" id="gallery-slot-hint" hidden></p>
+                      <p class="hint" id="gallery-status" role="status"></p>
+                      <div class="gallery-grid" id="gallery-grid" hidden></div>
+                      <div class="gallery-pager" id="gallery-pager" hidden>
+                        <button class="btn sm" id="gallery-prev" type="button">上一页</button>
+                        <span class="hint" id="gallery-page-info"></span>
+                        <button class="btn sm" id="gallery-next" type="button">下一页</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <details class="fold" id="advanced-box" hidden>
+                  <summary>高级参数与参考音视频</summary>
+                  <div class="fold-body">
+                    <div class="field" id="seconds-field" hidden>
+                      <label for="opt-seconds">视频时长（秒）</label>
+                      <select id="opt-seconds"></select>
+                    </div>
+                    <div class="field">
+                      <label for="opt-interpolate">补帧</label>
+                      <select id="opt-interpolate">
+                        <option value="">预设默认</option>
+                        <option value="true">开启补帧</option>
+                        <option value="false">关闭补帧</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="opt-resolution">分辨率</label>
+                      <select id="opt-resolution">
+                        <option value="">预设默认</option>
+                        <option value="720x1280">720 × 1280</option>
+                        <option value="1280x720">1280 × 720</option>
+                        <option value="1024x1024">1024 × 1024</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="opt-steps">采样步数</label>
+                      <input id="opt-steps" type="number" min="1" max="100" placeholder="预设默认">
+                    </div>
+                    <div class="field" id="ref-video-field" hidden>
+                      <div class="field-head"><span class="field-label">参考视频（≤ 64 MB）</span><span class="hint" id="ref-video-count"></span></div>
+                      <div class="media-list" id="ref-videos"></div>
+                      <label class="btn sm photo" id="ref-video-label">添加参考视频<input id="ref-video-input" type="file" accept="video/*" aria-label="添加参考视频"></label>
+                    </div>
+                    <div class="field" id="ref-audio-field" hidden>
+                      <div class="field-head"><span class="field-label">参考音频 / 声线（≤ 40 MB）</span><span class="hint" id="ref-audio-count"></span></div>
+                      <div class="media-list" id="ref-audios"></div>
+                      <label class="btn sm photo" id="ref-audio-label">添加参考音频<input id="ref-audio-input" type="file" accept="audio/*" aria-label="添加参考音频"></label>
                     </div>
                   </div>
                 </details>
-                <details class="fold" id="debug-box" hidden>
-                  <summary>最近一次分镜请求调试</summary>
-                  <div class="fold-body"><p class="hint" id="debug-meta"></p><pre id="debug-payload"></pre><div class="row"><button class="btn sm" id="debug-copy" type="button">复制脱敏请求</button></div></div>
-                </details>
               </div>
 
-              <div class="field">
-                <div class="field-head">
-                  <span class="field-label">参考图（点图下标签可切用途）</span>
-                  <span class="hint" id="ref-count"></span>
-                </div>
-                <div id="refs" class="refs"></div>
-                <div class="row">
-                  <button class="btn sm" id="add-avatar" type="button" hidden>+ 角色头像</button>
-                  <button class="btn sm" id="add-user-avatar" type="button" hidden>+ 我的头像</button>
-                  <button class="btn sm" id="pick-gallery" type="button" aria-controls="gallery-picker" aria-expanded="false">+ 图库选图</button>
-                  <label class="btn sm photo" id="photo-label">从相册选图<input id="photos" type="file" accept="image/*" multiple aria-label="从相册选图"></label>
-                </div>
-                <div class="gallery-picker" id="gallery-picker" hidden>
-                  <div class="row">
-                    <button class="filter-pill" id="gallery-char" type="button">当前角色</button>
-                    <button class="filter-pill" id="gallery-all" type="button">全部角色</button>
-                    <button class="btn sm" id="gallery-refresh" type="button">刷新</button>
-                    <button class="btn sm" id="gallery-close" type="button">完成</button>
-                  </div>
-                  <p class="hint" id="gallery-slot-hint" hidden></p>
-                  <p class="hint" id="gallery-status" role="status"></p>
-                  <div class="gallery-grid" id="gallery-grid" hidden></div>
-                  <div class="gallery-pager" id="gallery-pager" hidden>
-                    <button class="btn sm" id="gallery-prev" type="button">上一页</button>
-                    <span class="hint" id="gallery-page-info"></span>
-                    <button class="btn sm" id="gallery-next" type="button">下一页</button>
-                  </div>
-                </div>
+              <div class="compose-sticky-bar">
+                <button class="btn soft" id="to-studio" type="button">转制作长片</button>
+                <button class="btn primary" id="generate" type="submit">生成视频</button>
               </div>
-
-              <details class="fold" id="advanced-box" hidden>
-                <summary>高级参数与参考音视频</summary>
-                <div class="fold-body">
-                  <div class="field" id="seconds-field" hidden>
-                    <label for="opt-seconds">视频时长（秒）</label>
-                    <select id="opt-seconds"></select>
-                  </div>
-                  <div class="field">
-                    <label for="opt-interpolate">补帧</label>
-                    <select id="opt-interpolate">
-                      <option value="">预设默认</option>
-                      <option value="true">开启补帧</option>
-                      <option value="false">关闭补帧</option>
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label for="opt-resolution">分辨率</label>
-                    <select id="opt-resolution">
-                      <option value="">预设默认</option>
-                      <option value="720x1280">720 × 1280</option>
-                      <option value="1280x720">1280 × 720</option>
-                      <option value="1024x1024">1024 × 1024</option>
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label for="opt-steps">采样步数</label>
-                    <input id="opt-steps" type="number" min="1" max="100" placeholder="预设默认">
-                  </div>
-                  <div class="field" id="ref-video-field" hidden>
-                    <div class="field-head"><span class="field-label">参考视频（≤ 64 MB）</span><span class="hint" id="ref-video-count"></span></div>
-                    <div class="media-list" id="ref-videos"></div>
-                    <label class="btn sm photo" id="ref-video-label">添加参考视频<input id="ref-video-input" type="file" accept="video/*" aria-label="添加参考视频"></label>
-                  </div>
-                  <div class="field" id="ref-audio-field" hidden>
-                    <div class="field-head"><span class="field-label">参考音频 / 声线（≤ 40 MB）</span><span class="hint" id="ref-audio-count"></span></div>
-                    <div class="media-list" id="ref-audios"></div>
-                    <label class="btn sm photo" id="ref-audio-label">添加参考音频<input id="ref-audio-input" type="file" accept="audio/*" aria-label="添加参考音频"></label>
-                  </div>
-                </div>
-              </details>
-
-              <button class="btn soft full" id="to-studio" type="button">制作长片 · 自动分段与合片</button>
-              <button class="btn primary full" id="generate" type="submit">生成视频</button>
             </form>
           </section>
 
@@ -2060,6 +2448,7 @@
       if (restoreDraft && !submitting && tab === "compose") loadDialogueHistory(null, null, true);
       lastTrigger = source || document.activeElement;
       dialog.showModal();
+      dialog.focus?.({ preventScroll: true });
       dialog.append(toast);
     }
     selectTab(tab, false, restoreDraft && !freshOpen);
@@ -7273,20 +7662,20 @@ function renderFilm(p) {
             return act("extend", { count, budget });
           }),
         );
-      if (!p.job)
-        actions.append(
-          filmButton(
-            "删除项目",
-            () => window.confirm("删除该项目的全部片段、成片和凭据？此操作不可撤销。") && act("delete"),
-            "danger",
-          ),
-        );
     }
   }
   actions.append(
     filmButton("导出分镜", () => filmTextDownload(p, "txt")),
     filmButton("字幕 SRT", () => filmTextDownload(p, "srt")),
   );
+  if (!p.active && !p.pending && !p.job)
+    actions.append(
+      filmButton(
+        "删除项目",
+        () => window.confirm("删除该项目的全部片段、成片和凭据？此操作不可撤销。") && act("delete"),
+        "danger",
+      ),
+    );
   info.append(actions);
   const detail = (label, id) => {
     const d = element("details", "fold");
@@ -7346,7 +7735,16 @@ function renderFilm(p) {
         .join("\n"),
     ),
   );
-  const nodes = [info, plan];
+  const overviewCol = element("div", "film-overview-col");
+  overviewCol.append(info, plan);
+  const clipsCol = element("div", "film-clips-col");
+  const clipsHead = element("div", "film-clips-head");
+  clipsHead.append(
+    element("strong", "", "分镜片段"),
+    element("span", "hint", p.done + " / " + p.total + " 已完成"),
+  );
+  const clipsGroup = element("div", "fold-group");
+  clipsCol.append(clipsHead, clipsGroup);
   const editable = !p.active && !p.pending && !p.job;
   p.clips.forEach((clip, i) => {
     const take = clip.takes[clip.selected];
@@ -7357,11 +7755,23 @@ function renderFilm(p) {
         : clip.prompt
           ? "待拍摄"
           : "待分镜";
-    const [d, b] = detail(
-      filmTime(clip.start) + " – " + filmTime(clip.start + clip.seconds) + "　" + label,
-      "c" + i,
+    const d = element("details", "fold");
+    d.dataset.id = "c" + i;
+    d.open = expanded.has("c" + i);
+    const sum = element("summary");
+    const sumRow = element("span", "film-clip-summary");
+    const sumTime = element("span", "film-clip-time");
+    sumTime.append(
+      element("span", "film-clip-idx", "#" + String(i + 1).padStart(2, "0")),
+      filmTime(clip.start) + " – " + filmTime(clip.start + clip.seconds),
     );
-    d.querySelector("summary").className = clip.stale ? "film-warn" : take ? "film-done" : "";
+    sumRow.append(
+      sumTime,
+      element("span", "film-clip-badge " + (clip.stale ? "is-warn" : take ? "is-done" : clip.prompt ? "is-ready" : ""), label),
+    );
+    sum.append(sumRow);
+    const b = element("div", "fold-body");
+    d.append(sum, b);
     if (take) {
       const video = createPlayer(take.key);
       if (take.tail) video.poster = base + take.tail;
@@ -7387,7 +7797,7 @@ function renderFilm(p) {
     }
     if (!editable) {
       b.append(element("p", "film-text", clip.prompt || "等待分镜生成"));
-      nodes.push(d);
+      clipsGroup.append(d);
       return;
     }
     if (clip.stale) b.append(filmButton("已检查，保留当前衔接", () => act("keep", { index: i }), "soft"));
@@ -7421,13 +7831,14 @@ function renderFilm(p) {
     caption.placeholder = "本段字幕，如 [1-5s] 末班车到了";
     caption.setAttribute("aria-label", "第 " + (i + 1) + " 段字幕");
     b.append(
+      element("div", "film-clip-divider"),
       caption,
       element("p", "hint", "不写时间则显示前 6 秒。修改后可仅重新合片，不用重拍。"),
       filmButton("保存字幕", () => act("caption", { index: i, caption: caption.value })),
     );
-    nodes.push(d);
+    clipsGroup.append(d);
   });
-  container.replaceChildren(...nodes);
+  container.replaceChildren(overviewCol, clipsCol);
 }
 async function refreshStudio(quiet = false) {
   if (!dialog.open || selectedTab !== "studio" || !status?.authenticated) return;
@@ -7438,6 +7849,7 @@ async function refreshStudio(quiet = false) {
   setFilmPresets();
   if (!status.studioReady) {
     sessionReady = false;
+    film("health").dataset.state = "unready";
     film("health").textContent =
       "后台未配置。长片需要站点口令、D1、R2 和媒体进程。可先规划，设置口令后可拉取模型和单独生图。";
     estimateFilm();
@@ -7447,6 +7859,7 @@ async function refreshStudio(quiet = false) {
     const list = await request(filmEndpoint);
     if (!live()) return;
     sessionReady = true;
+    film("health").dataset.state = list.online ? "online" : "offline";
     film("health").textContent = list.online
       ? "后台最近在线 · 可关页继续"
       : "后台尚未签到 · 已提交项目将在媒体进程启动后处理";

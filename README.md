@@ -1,4 +1,4 @@
-# RP Hub 魔改版（+ H3 视频）
+# RP Hub 魔改版 v3.0.0
 
 [![License: CC BY-NC 4.0](https://img.shields.io/badge/License-CC%20BY--NC%204.0-red.svg)](LICENSE) ![NonCommercial](https://img.shields.io/badge/%E7%A6%81%E6%AD%A2%E5%95%86%E7%94%A8-NonCommercial%20Only-crimson)
 
@@ -16,6 +16,16 @@
 - **CDN 兜底**：作者页引用的境外 CDN（jsdelivr/unpkg/tailwindcss）由 Worker 白名单代取并改写为同源路径，部分网络到 jsdelivr 的间歇性连接重置不再导致白屏。
 
 维护者文档（适配脚本链、同步协议、测试与发布）见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+
+## v3 长片和图片
+
+从「H3 视频 → 长片」带入当前剧情，选择 30 秒到 5 分钟。一次确认后，后台依次请求各段视频，用上一段的尾帧衔接下一段，最后导出 MP4 和字幕。可以先看两段样片，重拍其中一段或只改字幕。
+
+从「常用 → 生图设置」选择 GPT Image 或 Seedream 5.5，填自己的接口和密钥，拉取模型或手填 ID。聊天插图可直接点「图生图」。长片页也能单独设置分镜与参考图模型。
+
+- 本地运行可双击 [start-studio.cmd](start-studio.cmd)，或执行 `npm ci` 和 `npm run studio`。需要 Node.js 和 FFmpeg。
+- 更新已有 Pages 站点时，旧聊天、同步、图库和 H3 短片沿用原配置。完整长片另需绑定 D1、设置两个密钥并运行媒体进程。只更新代码不会自动配置后台。
+- [打开使用和部署指南](STUDIO.md) 查看分段费用、接入步骤、密钥保存位置与恢复说明。
 
 ## 功能
 
@@ -94,7 +104,7 @@
 
 ### 在线自检
 
-- 首页导航里出现"同步"和"图片管理"，设置中出现"固定生图"。
+- 首页导航里出现“同步”“图片管理”“生图设置”和“H3 视频”，设置中出现“固定生图”。
 - `GET /__rphub/adapter.json` 返回适配脚本链摘要：`{"ok":true,"origin":"external|bundled|last-good","sha256":"...","bytes":123}`；全部源失败时返回 503。
 - 上传少量数据，在另一个浏览器（或隐身窗口）恢复一次，数据一致。
 - 启用 H3 后访问 `GET /__h3/api/status`，确认 `cardConfigured` 和 `r2Enabled` 均为 `true`。

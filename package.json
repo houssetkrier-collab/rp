@@ -3,8 +3,15 @@
   "private": true,
   "type": "module",
   "description": "RP Hub 魔改版：Cloudflare Pages Worker + 注入脚本，云同步/图片托管/适配层。",
-  "engines": { "node": ">=22.13" },
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
+    "studio": "node scripts/local.mjs",
+    "studio:runtime": "node tests/studio-runtime.mjs",
+    "studio:browser": "node tests/studio-browser.mjs && node tests/chat-browser.mjs",
+    "studio:smoke": "node scripts/local.mjs --smoke",
+    "runner": "node media-runner/runner.mjs",
     "lint": "eslint .",
     "worker": "node tests/worker.mjs",
     "h3": "node tests/h3-video.mjs",
@@ -25,6 +32,8 @@
     "eslint": "^9.39.2",
     "fake-indexeddb": "6.2.5",
     "jsdom": "^26.1.0",
+    "miniflare": "5.20261127.0-beta",
+    "playwright-core": "1.60.0",
     "vue": "^3.5.24"
   }
 }

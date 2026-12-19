@@ -9,7 +9,7 @@ import { Bucket, FixedLengthStream, HTMLRewriter } from "./platform.mjs";
 
 const ADDON_JS = await readFile(new URL("../page/h3-video.js", import.meta.url), "utf8");
 const VISUAL_PROFILES_KEY = "rp_hub_h3_visual_profiles_v1";
-const ADDON_VERSION = "2.0.0";
+const ADDON_VERSION = "3.0.0";
 const AUTH_COOKIE_NAME = "__h3_auth";
 const MAX_IMAGE_BYTES = 20 * 1024 ** 2;
 const MAX_VIDEO_BYTES = 64 * 1024 ** 2;

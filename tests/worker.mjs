@@ -110,7 +110,7 @@ assert.equal(await C.hash(bucket.objects.get(packKey(pack)).bytes), checksum);
 assert.deepEqual(historyVersions(rolled), [5, 4]);
 assert.deepEqual(await status(), { ok: true, manifest: rolled.manifest, history: rolled.history });
 await storage();
-assert.equal(bucket.calls.list, beforeRollback + 3, 'rollback invalidates overview');
+assert.equal(bucket.calls.list, beforeRollback + 4, 'rollback invalidates overview');
 const listed = bucket.calls.list;
 const byChecksum = await (await post({ action: 'rollback', checksum: v4.manifest.checksum })).json();
 assert.equal(byChecksum.manifest.version, 7);
@@ -222,6 +222,7 @@ check((await worker.fetch(new Request('https://test.local/image/api/library', { 
 check((await call('/api/rp-storage', {}, false)).status === 401, 'storage overview requires password');
 check((await call('/api/rp-storage', { method: 'POST' })).status === 405, 'storage overview is GET only');
 await bucket.put('rp-h3/jobs/1/video.mp4', 'video');
+await bucket.put('studio/owner/project/opaque-id', 'film');
 await bucket.put('rp-h3/jobs/1/meta.json', '{}');
 await bucket.put('rp-h3/jobs/0.1/video.mp4', 'extra');
 await bucket.put('unrelated', 'outside the scanned prefixes');
@@ -238,10 +239,10 @@ Date.now = () => time;
 try {
     const overview = await storage();
     const syncBytes = [...bucket.objects.values()].filter(o => o.key.startsWith('rp-sync/v2/')).reduce((sum, o) => sum + o.bytes.length, 0);
-    assert.deepEqual(overview, { ok: true, quotaBytes: 10 * 1024 ** 3, totalBytes: syncBytes + 15, totalHuman: ((syncBytes + 15) / 1024).toFixed(1) + ' KB', percent: 0, warning: false, truncated: false, breakdown: {
+    assert.deepEqual(overview, { ok: true, quotaBytes: 10 * 1024 ** 3, totalBytes: syncBytes + 19, totalHuman: ((syncBytes + 19) / 1024).toFixed(1) + ' KB', percent: 0, warning: false, truncated: false, breakdown: {
         sync: { bytes: syncBytes, human: (syncBytes / 1024).toFixed(1) + ' KB', count: added.length },
         images: { bytes: 3, human: '3 B', count: 1 },
-        videos: { bytes: 12, human: '12 B', count: 1 }
+        videos: { bytes: 16, human: '16 B', count: 1 }
     } });
     const lists = bucket.calls.list;
     await bucket.put('rp-h3/jobs/1/poster.webp', 'poster');
@@ -250,10 +251,10 @@ try {
     assert.equal(bucket.calls.list, lists);
     time++;
     assert.equal((await storage()).totalBytes, overview.totalBytes + 6);
-    assert.equal(bucket.calls.list, lists + 3);
+    assert.equal(bucket.calls.list, lists + 4);
     await bucket.put('rp-h3/jobs/1/ctx.json', '{}');
     assert.equal((await storage(true)).totalBytes, overview.totalBytes + 8);
-    assert.equal(bucket.calls.list, lists + 6);
+    assert.equal(bucket.calls.list, lists + 8);
 } finally { Date.now = now; }
 check((await call(thumbPath, { method: 'PUT', headers: { 'content-type': 'image/webp' }, body: new Uint8Array([4, 5]) })).status === 200, 'authenticated thumbnail upload');
 assert.deepEqual((await storage()).breakdown.images, { bytes: 5, human: '5 B', count: 1 }, 'thumbnail upload invalidates overview');
@@ -278,7 +279,7 @@ try {
     assert.equal(capped.warning, true);
     assert.equal(capped.percent, 80);
     assert.equal(capped.totalHuman, '8.0 GB');
-    assert.deepEqual(scans, ['rp-sync/v2/', 'rp-images/', 'rp-h3/jobs/'].flatMap(prefix => Array(8).fill(prefix)));
+    assert.deepEqual(scans, ['rp-sync/v2/', 'rp-images/', 'rp-h3/jobs/', 'studio/'].flatMap(prefix => Array(8).fill(prefix)));
 } finally { bucket.list = bucketList; }
 const afterDelete = await call('/image/api/image?key=' + imageKey, {}, false);
 check(afterDelete.headers.get('content-type').includes('svg'), 'deleted original is hidden');

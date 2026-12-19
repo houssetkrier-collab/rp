@@ -59,8 +59,8 @@ const node = {
 };
 
 export default [
-    { ignores: ['node_modules/**', '**/*.json', '**/*.html'] },
+    { ignores: ['node_modules/**', '.wrangler/**', '**/*.json', '**/*.html'] },
     { files: ['page/_worker.js', 'deployer/worker.js'], languageOptions: { ecmaVersion: 'latest', sourceType: 'module', globals: workerd }, rules: gate },
     { files: ['page/core.js', 'page/client.js', 'page/sync.js', 'page/images.js', 'page/gallery.js', 'page/h3-video.js', 'page/adapter/**/*.js'], languageOptions: { ecmaVersion: 'latest', sourceType: 'script', globals: client }, rules: gate },
-    { files: ['eslint.config.mjs', 'tests/**/*.mjs', 'deployer/test-*.mjs'], languageOptions: { ecmaVersion: 'latest', sourceType: 'module', globals: node }, rules: gate }
+    { files: ['eslint.config.mjs', 'tests/**/*.mjs', 'media-runner/**/*.mjs', 'scripts/**/*.mjs', 'deployer/test-*.mjs'], languageOptions: { ecmaVersion: 'latest', sourceType: 'module', globals: node }, rules: gate }
 ];

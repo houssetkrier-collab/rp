@@ -158,7 +158,7 @@
     }
     .tabs {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: repeat(3,minmax(0,1fr));
       gap: 4px;
       padding: 4px;
       border-radius: 12px;
@@ -509,6 +509,222 @@
       header { padding-inline: 18px; }
       .body { padding-inline: 18px; }
     }
+    #studio,
+#film-editor,
+#film-project,
+#studio .fold-body,
+#studio .card,
+.film-stack,
+.film-catalog {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+#studio * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#studio label:not(.check-row) {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+#studio .check-row {
+  align-items: flex-start;
+  white-space: normal;
+  line-height: 1.6;
+}
+#studio .check-row input {
+  flex: none;
+  margin-top: 4px;
+}
+#studio .btn,
+#studio select,
+#studio input:not([type="checkbox"]),
+#studio summary {
+  min-height: 44px;
+}
+#studio .btn {
+  white-space: normal;
+}
+#studio summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+#studio .row {
+  flex-wrap: wrap;
+}
+#film-list {
+  flex: 1;
+  width: 0;
+}
+#studio .film-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+#studio #film-summary {
+  background: var(--surface);
+  border-color: var(--accent);
+  gap: 10px;
+}
+#studio #film-count {
+  color: var(--accent);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+#film-track {
+  display: flex;
+  gap: 3px;
+  height: 14px;
+  overflow: hidden;
+  border-radius: 5px;
+}
+#film-track i {
+  flex: 1;
+  background: var(--accent);
+}
+#film-track .short {
+  flex: 0.5;
+  background: var(--success);
+}
+#studio {
+  margin-top: 12px;
+}
+#film-health {
+  color: var(--text-2);
+}
+#film-status,
+.film-info {
+  border-radius: 9px;
+  background: var(--accent-soft);
+  padding: 10px 12px;
+  color: var(--text);
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+#film-status.error {
+  color: var(--error);
+  background: var(--error-soft);
+}
+.film-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.film-thumbs img,
+#film-drawn img {
+  width: 72px;
+  height: 82px;
+  border-radius: 8px;
+  object-fit: contain;
+  background: var(--surface-2);
+}
+.film-thumbs a {
+  display: grid;
+  gap: 3px;
+  width: 76px;
+  font-size: 11px;
+  color: var(--text-2);
+  text-decoration: none;
+}
+.film-catalog {
+  gap: 7px;
+}
+#studio video {
+  display: block;
+  width: 100%;
+  max-height: 320px;
+  border-radius: 10px;
+  background: #151519;
+}
+#studio progress {
+  width: 100%;
+  accent-color: var(--accent);
+  height: 12px;
+}
+#studio .film-progress {
+  display: grid;
+  gap: 6px;
+}
+#studio .film-text {
+  white-space: pre-wrap;
+  max-height: 185px;
+  overflow: auto;
+  font-size: 13px;
+}
+#studio .film-done {
+  color: var(--success);
+}
+#studio .film-warn {
+  color: var(--error);
+}
+#studio .film-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#studio #film-manual-box {
+  display: grid;
+  gap: 7px;
+}
+#studio .hint {
+  line-height: 1.6;
+}
+#studio .fold summary {
+  white-space: normal;
+}
+#studio .fold summary::after {
+  content: "＋";
+  margin-left: 8px;
+}
+#studio .fold[open] > summary::after {
+  content: "−";
+}
+
+:host([data-standalone]) dialog {
+  inset: 0;
+  margin: auto;
+  width: min(820px, 100vw);
+  max-width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  border: 0;
+  border-radius: 0;
+}
+:host([data-standalone]) dialog::backdrop {
+  background: #121922;
+  backdrop-filter: none;
+}
+:host([data-standalone]) header {
+  padding: 14px 22px;
+}
+:host([data-standalone]) #studio .card {
+  padding: 16px;
+}
+:host([data-standalone]) .tabs button {
+  min-height: 44px;
+}
+:host([data-standalone]) #studio .hint {
+  font-size: 13px;
+}
+:host([data-standalone]) .body {
+  overscroll-behavior: contain;
+}
+@media (min-width: 740px) {
+  :host([data-standalone]) .body {
+    padding: 22px 40px 28px;
+  }
+  :host([data-standalone]) header {
+    padding-inline: 40px;
+  }
+  :host([data-standalone]) #studio .film-grid {
+    gap: 16px;
+  }
+}
+
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { transition: none !important; animation: none !important; }
     }
@@ -540,10 +756,96 @@
         <div id="workspace" hidden>
           <div class="tabs" role="tablist" aria-label="H3 视频工作台">
             <button id="compose-tab" type="button" role="tab" aria-controls="compose" aria-selected="true">创作</button>
+            <button id="studio-tab" type="button" role="tab" aria-controls="studio" aria-selected="false" tabindex="-1">长片</button>
             <button id="library-tab" type="button" role="tab" aria-controls="library" aria-selected="false" tabindex="-1">成片 <span class="tab-badge" id="tab-badge" hidden></span></button>
           </div>
           <p class="notice" id="notice" role="status" aria-live="polite" hidden></p>
           <p class="notice error" id="storage-warning" role="alert" hidden></p>
+          <section id="studio" role="tabpanel" aria-labelledby="studio-tab" hidden>
+  <div class="row"><select aria-label="切换长片项目" id="film-list"><option value="">＋ 新建长片</option></select><button class="btn" type="button" id="film-refresh">刷新</button></div>
+  <div id="film-health" class="hint"></div>
+  <div id="film-status" role="status" hidden></div>
+  <div id="film-project" hidden></div>
+  <div id="film-editor">
+    <div class="card">
+      <div class="field-head"><strong>剧情与镜头</strong><button type="button" class="btn sm soft" id="film-import">从创作页带入</button></div>
+      <input id="film-title" aria-label="片名" maxlength="80" placeholder="给这部片起个名字">
+      <textarea id="film-story" rows="4" maxlength="24000" aria-label="长片剧情" placeholder="选择聊天剧情后从创作页带入，或在此输入故事、角色设定和画面风格。"></textarea>
+      <div class="film-grid">
+        <label>总时长<select id="film-length"><option value="30">30 秒</option><option value="60">1 分钟</option><option value="90">90 秒</option><option value="120">2 分钟</option><option value="180">3 分钟</option><option value="240">4 分钟</option><option value="300" selected>5 分钟</option></select></label>
+        <label>执行方式<select id="film-mode"><option value="sample">先看两段样片</option><option value="auto">全自动合片</option><option value="review">逐段确认</option></select></label>
+      </div>
+      <label>视频预设和单段时长<select id="film-preset"></select></label>
+      <label id="film-mix-box" hidden>中段节奏<select id="film-mix"></select></label>
+      <label class="check-row"><input type="checkbox" checked id="film-continuity">同一场景使用上一段的清晰尾帧接拍</label>
+      <label class="check-row"><input type="checkbox" id="film-manual">使用写好的逐段剧本，跳过 AI 分镜</label>
+      <div id="film-manual-box" hidden>
+        <button type="button" id="film-parts" class="btn sm">导入已生成的分部剧本</button>
+        <p class="hint">每段之间独占一行写 ===，切场段首可加 [切场]。段数需与目标一致。</p>
+        <textarea id="film-scripts" rows="6" aria-label="逐段剧本"></textarea>
+      </div>
+    </div>
+    <details class="fold" id="film-connections">
+      <summary>分镜与图片模型</summary>
+      <div class="fold-body">
+        <strong>分镜与可选的看图复核</strong>
+        <button class="btn sm" id="film-read-chat" type="button">载入当前分镜连接</button>
+        <p class="hint">仅在你点击后读取当前模型设置。请核对地址，后台只支持公网 HTTPS。</p>
+        <input id="film-chat-url" type="url" placeholder="API 根地址，如 https://api.example.com/v1" aria-label="长片分镜地址" autocomplete="off">
+        <input id="film-chat-key" type="password" autocomplete="off" placeholder="API Key" aria-label="长片分镜密钥">
+        <input id="film-chat-model" placeholder="输入或选择分镜模型" aria-label="长片分镜模型">
+        <div id="film-chat-catalog"></div>
+        <label class="check-row"><input type="checkbox" id="film-validate">每段用视觉模型检查人物与道具，另计请求</label>
+        <strong>生成参考图</strong>
+        <select id="film-type" aria-label="图片协议"><option value="gpt">GPT Image</option><option value="seedream">豆包 Seedream 5.5</option></select>
+        <input id="film-img-url" type="url" placeholder="图片 API 根地址" aria-label="图片 API 地址" autocomplete="off" value="https://api.openai.com/v1">
+        <input id="film-img-key" type="password" autocomplete="off" placeholder="图片 API Key" aria-label="图片密钥">
+        <input id="film-img-model" placeholder="输入或选择图片模型 ID" aria-label="图片模型 ID">
+        <div id="film-img-catalog"></div>
+        <p class="hint">模型可手填。长片页密钥不写入浏览器存储。项目授权后连接会加密交给后台。</p>
+        <button class="btn sm danger" id="film-forget" type="button">清空长片页密钥</button>
+      </div>
+    </details>
+    <details class="fold" id="film-images">
+      <summary>参考图与角色一致性</summary>
+      <div class="fold-body">
+        <label class="check-row"><input type="checkbox" id="film-refs">带入创作页参考图，最多 4 张</label>
+        <div class="film-thumbs" id="film-thumbs"></div>
+        <p class="hint">勾选后会将这些图发给视频服务。补图时首图也会发给图片服务用于编辑。请先在创作页移除无关图片。</p>
+        <div class="row" id="film-roles">
+          <label class="check-row"><input type="checkbox" value="主角正面面部特写">面部</label>
+          <label class="check-row"><input type="checkbox" value="角色全身及完整服装">服装</label>
+          <label class="check-row"><input type="checkbox" value="主要场景，无人物">场景</label>
+          <label class="check-row"><input type="checkbox" value="关键道具特写">道具</label>
+        </div>
+        <p class="hint">勾选缺少的图，开拍后逐张生成。未勾选时不会自动调用图片模型。</p>
+        <textarea id="film-photo-prompt" rows="2" aria-label="单张参考图描述" placeholder="单独试画一张，写下人物、构图或编辑要求"></textarea>
+        <button class="btn" id="film-draw" type="button">生成一张并加入创作页 · 可能计费</button>
+        <div id="film-drawn" class="row"></div>
+      </div>
+    </details>
+    <details class="fold"><summary>费用与预算上限</summary><div class="fold-body">
+      <p class="hint">填写统一币种或点数的预算单价。留空仅限制次数。实际费用以上游账单为准。</p>
+      <div class="film-grid">
+        <label>视频 / 段<input type="number" min="0" step="any" id="cost-video"></label>
+        <label id="film-short-price" hidden>15 秒短段 / 段<input type="number" min="0" step="any" id="cost-short"></label>
+        <label>图片 / 张<input type="number" min="0" step="any" id="cost-images"></label>
+        <label>分镜或复核 / 次<input type="number" min="0" step="any" id="cost-text"></label>
+        <label>预计费用上限<input type="number" min="0" step="any" id="film-budget"></label>
+      </div>
+    </div></details>
+    <div class="card" id="film-summary">
+      <div class="field-head"><strong id="film-duration"></strong><span id="film-count"></span></div>
+      <div id="film-track" aria-hidden="true"></div>
+      <p class="hint" id="film-breakdown"></p>
+      <p class="hint" id="film-targets"></p>
+      <label class="check-row"><input type="checkbox" id="film-consent">我确认发送上述剧情和素材，并授权后台在次数上限内执行，最多 7 天。</label>
+      <button class="btn primary full" type="button" id="film-create">开始制作</button>
+      <p class="hint">关页后由后台继续。项目归当前浏览器保管，清除本站 Cookie 后将无法找回。生成时长随排队情况变化。</p>
+    </div>
+  </div>
+</section>
+
 
           <section id="compose" role="tabpanel" aria-labelledby="compose-tab" style="display:grid;gap:12px;">
             <div class="card" id="conn-box">
@@ -681,6 +983,9 @@
                       <option value="60">60 秒 · 2 部分</option>
                       <option value="90">90 秒 · 3 部分</option>
                       <option value="120">120 秒 · 4 部分</option>
+                      <option value="180">3 分钟 · 6 部分</option>
+                      <option value="240">4 分钟 · 8 部分</option>
+                      <option value="300">5 分钟 · 10 部分</option>
                     </select>
                   </label>
                 </div>
@@ -749,7 +1054,7 @@
                 </details>
                 <div class="field" id="beat-sheet-box" hidden>
                   <div class="row"><button class="btn sm soft" id="gen-beats" type="button">✨ 先出中文分部大纲</button></div>
-                  <textarea id="beat-sheet" rows="4" aria-label="中文分部大纲" placeholder="可选：先生成中文分部大纲核对节奏与伏笔，再按大纲逐部展开英文导演协议"></textarea>
+                  <textarea id="beat-sheet" rows="4" aria-label="中文分部大纲" placeholder="先用中文大纲核对节奏与伏笔，再按所选格式逐部生成分镜"></textarea>
                 </div>
                 <div class="field" id="parts-box" hidden>
                   <div class="field-head">
@@ -782,7 +1087,8 @@
                     </div>
                     <div class="field">
                       <label for="custom-ai-model">模型名称</label>
-                      <input id="custom-ai-model" type="text" placeholder="例如 deepseek-chat / gemini-2.5-flash" autocomplete="off">
+                      <input id="custom-ai-model" type="text" placeholder="输入或从列表选择" autocomplete="off">
+                      <div id="custom-catalog"></div>
                     </div>
                     <label class="check-row"><input id="custom-ai-omit-temp" type="checkbox"><span>不发送 temperature（兼容推理模型）</span></label>
                     <div class="field"><label for="custom-ai-max-tokens">最大输出 Token（可选，留空由接口默认）</label><input id="custom-ai-max-tokens" type="number" min="256" max="65536" placeholder="例如 4096 / 8192"></div>
@@ -869,6 +1175,7 @@
                 </div>
               </details>
 
+              <button class="btn soft full" id="to-studio" type="button">制作长片 · 自动分段与合片</button>
               <button class="btn primary full" id="generate" type="submit">生成视频</button>
             </form>
           </section>
@@ -1494,6 +1801,7 @@
     }
     renderComposer();
     renderLibrary();
+    if (selectedTab === "studio") setFilmPresets();
     return presetChoices.length > 0;
   }
 
@@ -1633,6 +1941,10 @@
     renderComposer();
     syncPresetToggleUi();
     if (needsUnlock) {
+      stopStudioWatch();
+      film("chat-key").value=film("img-key").value="";
+      film("project").replaceChildren();
+      currentProject="";
       dismissToast();
       videoObserver.disconnect();
       for (const video of ui.querySelectorAll("video[src]")) {
@@ -1676,6 +1988,7 @@
 
   async function prepareWorkspace() {
     syncPresetToggleUi();
+    if (selectedTab === "studio") void refreshStudio();
     if (selectedTab === "library") {
       renderLibrary();
       schedulePoll();
@@ -1693,6 +2006,8 @@
       if (selectedTab !== "compose") return;
       if (!hasPresets) {
         showNotice("当前没有可用的视频预设。", true);
+      } else if (data.source === "fallback") {
+        showNotice("H3 未返回预设，当前显示的是内置预设。请先确认接口支持所选规格。", true);
       } else if (hasExcessAssets()) {
         showNotice("当前预设支持的参考素材数量较少，请移除多余的参考图或音视频。", true);
       }
@@ -1709,7 +2024,7 @@
   function selectTab(tab, focus = false, restoreDraft = true) {
     selectedTab = tab;
     showNotice("");
-    for (const name of ["compose", "library"]) {
+    for (const name of ["compose", "studio", "library"]) {
       const selected = name === tab;
       const button = $("#" + name + "-tab");
       button.setAttribute("aria-selected", String(selected));
@@ -1717,6 +2032,8 @@
       $("#" + name).hidden = !selected;
       if (selected && focus) button.focus();
     }
+    if (tab !== "studio") stopStudioWatch();
+    for (const video of ui.querySelectorAll("section[hidden] video")) video.pause();
     if (tab === "compose") {
       if (restoreDraft && !submitting && !dialogueHistory.length) {
         loadDialogueHistory(null, null, true);
@@ -1760,6 +2077,7 @@
     }
   });
   dialog.addEventListener("close", () => {
+    stopStudioWatch();
     ui.append(toast);
     stopCompilation();
     closeGallery();
@@ -1772,14 +2090,15 @@
     if (status?.authenticated) void prepareWorkspace();
     else { $("#loading").hidden = false; void refreshStatus(); }
   });
-  for (const tab of ["compose", "library"]) {
+  const drawerTabs = ["compose", "studio", "library"];
+  for (const tab of drawerTabs) {
     $("#" + tab + "-tab").addEventListener("click", () => selectTab(tab));
   }
   $(".tabs").addEventListener("keydown", (event) => {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
     const tab = event.key === "Home" ? "compose" : event.key === "End" ? "library" :
-      selectedTab === "compose" ? "library" : "compose";
+      drawerTabs[(drawerTabs.indexOf(selectedTab) + (event.key === "ArrowRight" ? 1 : 2)) % 3];
     selectTab(tab, true);
   });
 
@@ -2637,7 +2956,7 @@
       if (["cinematic", "anime", "short_drama", "intimate", "3d_stylized", "vfx_surreal"].includes(p.style)) optStyle.value = p.style;
       if (["six", "base", "cn"].includes(p.protocol)) optProtocol.value = p.protocol;
       if (["auto", "artistic", "explicit"].includes(p.intimacy)) optIntimacy.value = p.intimacy;
-      if (["preset", "30", "60", "90", "120"].includes(p.totalDuration)) optTotalDuration.value = p.totalDuration;
+      if (Array.from(optTotalDuration.options).some(x=>x.value===p.totalDuration)) optTotalDuration.value = p.totalDuration;
       includeChar.checked = p.includeChar !== false;
       includeWorld.checked = p.includeWorld !== false;
       includePresets.checked = p.includePresets === true;
@@ -3275,7 +3594,7 @@
     if (!raw) throw new Error("请先在 RP-Hub 设置中填写聊天 API 地址，或在上方启用独立分镜 API。");
     try {
       const root = raw.replace(/\/+$/, "");
-      const suffix = /\/chat\/completions$/i.test(root) ? "" : (/\/v1$/i.test(root) ? "/chat/completions" : "/v1/chat/completions");
+      const suffix = /\/chat\/completions$/i.test(root) ? "" : (/\/v\d+(?:beta)?$/i.test(root) ? "/chat/completions" : "/v1/chat/completions");
       const endpoint = new URL(root + suffix, location.href);
       if (/^(?:https?:\/\/|\/)/i.test(raw) && /^https?:$/.test(endpoint.protocol) &&
           !endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash &&
@@ -3338,14 +3657,18 @@
       return [
         "你是资深 MiniMax H3 影视分镜导演。只输出可直接提交 H3 的简体中文分镜纯文本，禁止 Markdown 标记、开场白或续写 RP 剧情。",
         plan.is30s
-          ? "30 秒模式：按 0–15s 与 15–30s 推进连贯镜头（总字数 450–900 字，镜头时间轴如 [0-4s]、[4-9s]...）。"
+          ? "30 秒模式：每个分部单独从 0 秒起算，镜头连续覆盖 0–30 秒（总字数 450–900 字）。"
           : "15 秒模式：输出 3–4 个连贯镜头（总字数 260–520 字，时间轴如 [0-4s]、[4-9s]、[9-15s]）。",
+        "每个镜头另起一行，以 [起始秒-结束秒s] 开头，例如 [0-4s]。上一个镜头结束时，下一个镜头立即开始，时间不重叠、不留空。",
         hasRefs
           ? "开头先用 1 句话精准锚定已提供的 @图片N / @视频N / @音频N 标签对应的外观、服装、场景或音色，严禁编造未提供的标签。"
           : "无已上传参考素材，严禁输出任何 @图片 / @视频 / @音频 标签。",
-        "每镜写清：景别与单一明确运镜（推近/拉远/横摇/跟拍/环绕/固定）、人物动作起止与视线微表情、光源方向与材质质感、对白与口型（每句中文台词不超过 18 字、说毕立即闭嘴放松；旁白或 POV 须注明在场角色嘴唇保持闭合）。",
+        "每镜写清景别与单一明确运镜（推近/拉远/横摇/跟拍/环绕/固定）、人物动作起止与视线微表情、光源方向与材质质感。",
+        optDialogue.value === "silent"
+          ? "纯氛围无对白。人物保持闭口，用动作、呼吸、拟音和环境声传达情绪，省略台词、旁白及画外音。"
+          : "保留原文对白与说话人，每句中文台词不超过 18 字，说毕立即闭嘴放松。旁白或 POV 须注明在场角色嘴唇保持闭合。",
         "末尾另起两行固定收尾：\n环境声场：（1–3 句具象底噪、近场衣料接触拟音与非语言呼吸混响，禁止放入对白）\n背景配乐：（具体器乐与节奏，亲密或纯对白场景填 无）",
-        styleRule, directorFidelityRule(), povRule, dialogueRule, intimacyRule, positiveRule,
+        styleRule, directorFidelityRule(), povRule, intimacyRule, positiveRule,
         instruction, directorExtra.value.trim()
       ].filter(Boolean).join("\n");
     }
@@ -3520,14 +3843,17 @@
     return { input: lines.join("\n"), presetsUnavailable: presets === null };
   }
 
-  function cleanCompiledPrompt(content) {
-    const raw = typeof content === "string" ? content : Array.isArray(content) ? content.map((part) => {
+  function chatText(content) {
+    return typeof content === "string" ? content : Array.isArray(content) ? content.map((part) => {
       if (typeof part === "string") return part;
       if (part?.type && !["text", "output_text"].includes(part.type)) return "";
       const text = part?.text ?? part?.content;
       return typeof text === "string" ? text : "";
     }).join("") : "";
-    let text = raw.replace(/<(think|thinking|cot)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
+  }
+
+  function cleanCompiledPrompt(content) {
+    let text = chatText(content).replace(/<(think|thinking|cot)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
       .replace(/<(?:think|thinking|cot)\b[^>]*>[\s\S]*$/i, "").trim()
       .replace(/^h3video###([\s\S]*?)###$/i, "$1").trim();
     const closingQuote = { '"': '"', "'": "'", "“": "”", "‘": "’", "「": "」", "『": "』" };
@@ -3582,7 +3908,29 @@
     return parts[0];
   }
 
+  const cnShotPattern = /[\[【]\s*(\d+(?:\.\d+)?)\s*(?:s|秒)?\s*[-–—~～至]\s*(\d+(?:\.\d+)?)\s*(?:s|秒)\s*[\]】]/i;
+
+  function storyboardProtocol(text) {
+    if (isH3BasePrompt(text)) return "base";
+    if (/^(?:subject_definitions:|detailed_description:|<Subject\s+\d+>|\[Shot\s+\d+\])/m.test(text.trim())) return "six";
+    if (cnShotPattern.test(text) || /^(?:环境声场|背景配乐)\s*[:：]/m.test(text.trim())) return "cn";
+    return "";
+  }
+
+  function chineseShots(text) {
+    const scope = text.split(/^\s*(?:环境声场|背景配乐)\s*[:：]/m, 1)[0];
+    const markers = Array.from(scope.matchAll(new RegExp("(?:镜头[ \\t]*\\d+[ \\t]*[:：]?[ \\t]*)?" + cnShotPattern.source, "gi")));
+    return markers.map((match, index) => {
+      const raw = scope.slice(match.index, markers[index + 1]?.index).trim();
+      return {
+        raw, number: index + 1, start: Number(match[1]), end: Number(match[2]), time: match[0],
+        summary: raw.slice(match[0].length).trim().replace(/\s+/g, " ").slice(0, 90), dialogues: []
+      };
+    });
+  }
+
   function parseDirectorShots(text) {
+    if (storyboardProtocol(text) === "cn") return chineseShots(text);
     const scope = isH3BasePrompt(text)
       ? (directorSection(text, "integrated_multimodal_description:", "overall_soundscape:") || text)
       : (directorSection(text, "detailed_description:", "overall_soundscape:") || text);
@@ -3634,7 +3982,9 @@
       ([, number, description]) => ({ number, description }));
     const subParts = splitSubParts(text).map((part) => ({
       shots: parseDirectorShots(part),
-      soundscape: directorSection(part, "overall_soundscape:", "non_diegetic_music:").split(/\r?\n/, 1)[0].slice(0, 120)
+      soundscape: (storyboardProtocol(part) === "cn"
+        ? part.match(/^\s*环境声场\s*[:：][ \t]*(.*)$/m)?.[1] || ""
+        : directorSection(part, "overall_soundscape:", "non_diegetic_music:").split(/\r?\n/, 1)[0]).slice(0, 120)
     }));
     return { subjects, subParts };
   }
@@ -3642,9 +3992,10 @@
   function lintDirectorPrompt(text, { is30s, forbiddenNames = [] }) {
     const chars = text.length;
     const isBase = isH3BasePrompt(text);
+    const isChinese = storyboardProtocol(text) === "cn";
     const hardMax = is30s ? 12_000 : 6_000;
-    const softMax = isBase ? (is30s ? 5_600 : 3_200) : (is30s ? 10_800 : 5_500);
-    const softMin = isBase ? (is30s ? 1_200 : 500) : (is30s ? 6_000 : 2_000);
+    const softMax = isChinese ? (is30s ? 900 : 520) : isBase ? (is30s ? 5_600 : 3_200) : (is30s ? 10_800 : 5_500);
+    const softMin = isChinese ? (is30s ? 450 : 260) : isBase ? (is30s ? 1_200 : 500) : (is30s ? 6_000 : 2_000);
     const requiredHeaders = isBase ? baseHeaders : directorHeaders;
     const issues = [];
     const warn = (message) => issues.push({ status: "warn", message });
@@ -3653,6 +4004,24 @@
     else if (chars > softMax) warn("超过建议字数");
     else if (chars < softMin) warn("字数偏少");
     const subParts = splitSubParts(text);
+    if (isChinese) {
+      for (const [index, part] of subParts.entries()) {
+        const prefix = subParts.length === 1 ? "" : "半段 " + (index + 1) + " ";
+        const shots = chineseShots(part);
+        if (!shots.length) error(prefix + "缺少镜头时间轴，例如 [0-4s]");
+        const seconds = is30s && subParts.length === 1 ? 30 : 15;
+        for (const [i, shot] of shots.entries()) {
+          const previousEnd = i ? shots[i - 1].end : 0;
+          if (shot.end <= shot.start) error(prefix + shot.time + " 结束时间应晚于开始时间");
+          if (shot.start !== previousEnd) warn(prefix + shot.time + " 应从 " + previousEnd + " 秒开始，避免空档或重叠");
+          if (!shot.summary) warn(prefix + shot.time + " 缺少画面描述");
+        }
+        if (shots.length && shots.at(-1).end !== seconds) warn(prefix + "最后一镜应在 " + seconds + " 秒结束");
+        if (!/^\s*环境声场\s*[:：][ \t]*\S/m.test(part)) warn(prefix + "缺少环境声场");
+        if (!/^\s*背景配乐\s*[:：][ \t]*\S/m.test(part)) warn(prefix + "缺少背景配乐");
+      }
+      return { status: issues.some((issue) => issue.status === "error") ? "error" : issues.length ? "warn" : "ok", chars, hardMax, issues };
+    }
     if (is30s && (subParts.length !== 2 || text.split(/^\s*-{9}\s*$/m).length !== 2)) error("30s 需要以 --------- 分隔两个完整半段");
     let hasSpeakerInRetention = false;
     let hasDialogueInSoundscape = false;
@@ -3698,7 +4067,7 @@
   }
 
   function isDirectorPrompt(text) {
-    return /^(?:subject_definitions:|detailed_description:|integrated_multimodal_description:|<Subject\s+\d+>|\[Shot\s+\d+\])/m.test(text.trim());
+    return Boolean(storyboardProtocol(text));
   }
 
   function summarizeJobContinuity(job) {
@@ -3706,6 +4075,7 @@
     if (!isDirectorPrompt(text)) return cleanRpText(text).slice(0, 600);
     const last = splitSubParts(text).at(-1);
     const shot = parseDirectorShots(last).at(-1)?.raw.slice(0, 400);
+    if (storyboardProtocol(last) === "cn") return shot || last.slice(-400);
     if (isH3BasePrompt(last)) {
       const desc = directorSection(last, "integrated_multimodal_description:", "overall_soundscape:").slice(0, 500);
       return [shot || desc].filter(Boolean).join("\n");
@@ -3754,8 +4124,8 @@
     $("#timeline-content").replaceChildren(
       ...subjectLines.map((line) => element("p", "hint", line)),
       ...subParts.map(({ shots, soundscape }, index) => {
-        const lines = shots.flatMap(({ number, time, summary, dialogues }) => [
-          "[Shot " + number + "]" + (time ? " At " + time + ": " : " ") + summary,
+        const lines = shots.flatMap(({ number, time, start, summary, dialogues }) => [
+          start !== undefined ? time + " " + summary : "[Shot " + number + "]" + (time ? " At " + time + ": " : " ") + summary,
           ...dialogues.map(({ speaker, text }) => (speaker || "") + "「" + text + "」")
         ]);
         if (subParts.length > 1) lines.unshift("SUB-PART " + (index + 1));
@@ -3927,7 +4297,7 @@
     scriptDuration = scriptParts.length ? draft.totalDuration : 0;
     beatSheet.value = draft?.beatSheet || "";
     const duration = String(readCharacterMap(STORAGE_KEYS.prefs).totalDuration || draft?.totalDuration || "preset");
-    optTotalDuration.value = ["30", "60", "90", "120"].includes(duration) ? duration : "preset";
+    optTotalDuration.value = Array.from(optTotalDuration.options).some(x=>x.value===duration) ? duration : "preset";
     if (restorePrompt && draft?.activePart != null && scriptParts[draft.activePart]) {
       loadPart(draft.activePart, draft.activeSubPart ?? null);
     } else {
@@ -4288,7 +4658,10 @@
     if (previousText) {
       const previous = splitSubParts(previousText).at(-1) || previousText;
       const finalShot = parseDirectorShots(previous).at(-1)?.raw;
-      if (isH3BasePrompt(previous)) {
+      if (storyboardProtocol(previous) === "cn") {
+        lines.push("", "<上一段结尾衔接锚点（延续角色、道具归属、站位与光线，时间从 0 秒重新起算，不重复上段动作）>",
+          previous.slice(-1200), "从最后一镜的结束状态接拍：" + (finalShot || "按上段结尾承接"));
+      } else if (isH3BasePrompt(previous)) {
         lines.push("", "<上一段结尾衔接锚点（00:15.000 → 本段 00:00.000 必须帧级承接）>",
           finalShot || directorSection(previous, "integrated_multimodal_description:", "overall_soundscape:"));
       } else {
@@ -4301,8 +4674,8 @@
     return lines.join("\n");
   }
 
-  function reportTruncation(reason) {
-    lastTruncated = reason;
+  function reportTruncation(reason, protocol = optProtocol.value) {
+    lastTruncated = reason ? protocol : "";
     if (reason) showNotice("模型输出达到长度上限被截断（finish_reason: " + reason + "），已保留草稿，可点「继续补全」或调大最大输出 Token。", true);
     return Boolean(reason);
   }
@@ -4433,8 +4806,11 @@
     const text = prompt.value.trim();
     if (!instruction || !(continuing ? lastTruncated : isDirectorPrompt(text))) return;
     const is30s = isWholePart(text);
-    const protocol = isH3BasePrompt(text) ? "base" : "six";
-    const system = buildDirectorSystemPrompt({ is30s, protocol }, continuing
+    const protocol = storyboardProtocol(text) || lastTruncated || optProtocol.value;
+    const system = buildDirectorSystemPrompt({ is30s, protocol }, protocol === "cn"
+      ? (continuing ? "接续被截断的中文分镜并输出补全后的完整原稿。" : "按要求微调中文分镜并输出修改后的完整原稿。") +
+        "保留已有镜头和未涉及的细节，沿用中文时间轴、环境声场和背景配乐，不添加英文标题。"
+      : continuing
       ? "Seamlessly continue the truncated director protocol from its cutoff. Preserve the existing draft, continuity and timecodes, and output the complete finished protocol, including the existing sections."
       : protocol === "base"
         ? "Apply the requested local edit in place, including dialogue rewording when requested in keep mode. Output the complete revised three-section protocol. Preserve the three headers (integrated_multimodal_description, overall_soundscape, non_diegetic_music), any --------- 30s split, and unaffected timecodes and details."
@@ -4443,10 +4819,11 @@
     void runCompilation(async (model, visionNote) => {
       const output = await model(system, instruction + "\n\n" + text, continuing ? "正在补全分镜" : "正在微调分镜", false);
       const result = sanitizeOutOfRangeMentions(output.text);
-      if (!output.truncated && !isDirectorPrompt(result.text)) throw new Error("模型未返回可用的导演协议，请重试。");
+      const received = storyboardProtocol(result.text);
+      if (received !== protocol && (received || !output.truncated)) throw new Error("返回的分镜格式与原稿不一致，已保留原稿，请重试。");
       previousPrompt = { text, refined: true };
       applyRefinement(result.text);
-      if (reportTruncation(output.truncated)) return;
+      if (reportTruncation(output.truncated, protocol)) return;
       if (resume) {
         const stripped = await compileScriptParts(model, resume);
         if (stripped !== undefined) showNotice("已补全并生成全部 " + resume.plan.partsCount + " 部分剧本。" + visionNote);
@@ -4458,8 +4835,20 @@
   undoCompile.addEventListener("click", () => {
     if (previousPrompt === null || undoCompile.disabled) return;
     lastTruncated = "";
-    const { text, refined } = previousPrompt;
-    if (refined) {
+    const { text, refined, recipeState } = previousPrompt;
+    if (recipeState) {
+      for (const [control, value] of recipeState.settings) control.value = value;
+      savePrefs();
+      prompt.value = text;
+      promptEdited();
+      lastCompiledText = recipeState.lastCompiledText;
+      lastTruncated = recipeState.lastTruncated;
+      if (recipeState.scriptId === scriptId && recipeState.charKey === draftCharKey) {
+        activeSegment = recipeState.activeSegment;
+        pendingRelay = recipeState.pendingRelay;
+        if (activeSegment) saveScriptDraft();
+      }
+    } else if (refined) {
       applyRefinement(text);
       previousPrompt = null;
     } else {
@@ -4481,9 +4870,11 @@
   });
   $("#refine-trim").addEventListener("click", () => refinePrompt("压缩重复描述至建议字数，保留关键视觉锚点、动作、对白与声景。"));
   $("#refine-dialogue").addEventListener("click", () => refinePrompt("仅润色已有中文台词，使口语自然并符合镜头时长，保留原意与说话人。"));
-  $("#refine-liveness").addEventListener("click", () => refinePrompt("增强人物生命力与口型收束：为可见角色补全微呼吸、眨眼、重心转移与发丝衣料惯性；每句 <d> 台词结束后明确写出嘴唇闭合放松，非说话或旁白时刻注明嘴唇保持闭合，保留原剧情与结构。"));
+  $("#refine-liveness").addEventListener("click", () => refinePrompt("为可见角色补全微呼吸、眨眼、重心转移与发丝衣料惯性。每句台词结束后写出嘴唇闭合放松，非说话或旁白时刻注明嘴唇保持闭合，保留原剧情与结构。"));
   $("#refine-camera").addEventListener("click", () => refinePrompt("强化 H3 运镜表达：用 H3 官方运镜原语（Push In、Pull Out、Pan、Truck、Arc Shot、Tracking Shot 等加幅度与速度）优化每镜单一明确的机位运动与景别递进，保留原剧情、台词与结构。"));
-  $("#refine-audio").addEventListener("click", () => refinePrompt("升级声景与配乐：将 overall_soundscape 精炼为 1–4 句具象环境底噪、近场衣料/接触拟音与非语言呼吸混响（严禁放入 <d> 对白），并将 non_diegetic_music 优化为具体器乐节奏或在亲密/纯对白场景设为 N/A，保留镜头正文与结构。"));
+  $("#refine-audio").addEventListener("click", () => refinePrompt(storyboardProtocol(prompt.value) === "cn"
+    ? "仅修改环境声场和背景配乐。写清环境底噪、近场拟音与混响，保留镜头正文和对白。写明配乐的乐器与节奏，无配乐时填无。"
+    : "升级声景与配乐：将 overall_soundscape 精炼为 1–4 句具象环境底噪、近场衣料/接触拟音与非语言呼吸混响（严禁放入 <d> 对白），并将 non_diegetic_music 优化为具体器乐节奏或在亲密/纯对白场景设为 N/A，保留镜头正文与结构。"));
   $("#refine-apply").addEventListener("click", () => refinePrompt(refineInput.value.trim()));
   refineInput.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.isComposing) {
@@ -4566,17 +4957,29 @@
 
   function applyRecipe(recipe, useReadyPrompt) {
     if (submitting || compilation) return;
+    const before = useReadyPrompt && recipe.readyPrompt ? {
+      text: prompt.value,
+      recipeState: {
+        scriptId, charKey: draftCharKey, activeSegment, pendingRelay, lastCompiledText, lastTruncated,
+        settings: [optProtocol, optIntimacy, optStyle, optPov, optDialogue].map((control) => [control, control.value])
+      }
+    } : null;
     if (recipe.protocol) optProtocol.value = recipe.protocol;
     if (recipe.intimacy) optIntimacy.value = recipe.intimacy;
     if (recipe.style) optStyle.value = recipe.style;
     if (recipe.pov) optPov.value = recipe.pov;
     if (recipe.dialogue) optDialogue.value = recipe.dialogue;
     savePrefs();
-    if (useReadyPrompt && recipe.readyPrompt) {
-      previousPrompt = { text: prompt.value };
-      lastTruncated = "";
+    if (before) {
+      // 范例在独立草稿中预览，避免 promptEdited 把它写回当前分部。
+      if (activeSegment) {
+        activeSegment = null;
+        saveScriptDraft();
+      }
+      pendingRelay = null;
       prompt.value = recipe.readyPrompt;
       promptEdited();
+      previousPrompt = before;
       lastCompiledText = prompt.value;
       renderComposer();
       showNotice("已填入「" + recipe.title + "」官方范例（支持直接体检、修改或撤销）。");
@@ -6258,7 +6661,869 @@
     }
   });
 
+  // Long-form studio shares the existing drawer, site authorization and H3 preset selector.
+const film = (id) => $("#film-" + id);
+const valueOfFilm = (id) => film(id).value.trim();
+const checkedFilm = (id) => film(id).checked;
+const filmEndpoint = "/studio/projects";
+let projectWatch = null,
+  projectSeq = 0,
+  currentProject = "",
+  projectView = null;
+let queuedFilm = "",
+  creatingFilm = false,
+  sessionReady = false,
+  filmWatchBusy = false;
+let drawingUrl = "";
+
+function filmButton(label, handler, style = "") {
+  const b = element("button", "btn sm " + style, label);
+  b.type = "button";
+  b.addEventListener("click", async () => {
+    if (b.disabled) return;
+    b.disabled = true;
+    try {
+      await handler();
+    } catch (e) {
+      studioNotice(e.message, true);
+    } finally {
+      b.disabled = false;
+    }
+  });
+  return b;
+}
+function studioNotice(msg = "", error = false) {
+  film("status").hidden = !msg;
+  film("status").textContent = msg;
+  film("status").classList.toggle("error", error);
+  if (msg && error && dialog.open && selectedTab === "studio")
+    film("status").scrollIntoView?.({ block: "nearest" });
+}
+function filmProvider(kind) {
+  const prefix = kind === "chat" ? "chat-" : "img-";
+  return {
+    kind: kind === "chat" ? "chat" : valueOfFilm("type"),
+    url: valueOfFilm(prefix + "url"),
+    key: valueOfFilm(prefix + "key"),
+    model: valueOfFilm(prefix + "model"),
+  };
+}
+function bindCatalog(box, url, key, model, kind) {
+  box.className = "film-catalog";
+  const hint = element("p", "hint");
+  const search = element("input");
+  search.type = "search";
+  search.placeholder = "搜索模型 ID";
+  search.setAttribute("aria-label", "搜索模型");
+  const list = element("select");
+  list.setAttribute("aria-label", "可见模型");
+  let items = [],
+    seq = 0,
+    root = url.value.trim(),
+    loaded = 0;
+  function render() {
+    const query = search.value.trim().toLowerCase();
+    const filtered = items.filter((x) => (x.id + " " + x.domain).toLowerCase().includes(query));
+    list.replaceChildren(
+      new Option(filtered.length ? "请选择模型（" + filtered.length + "）" : "无匹配模型", ""),
+      ...filtered.map((x) => new Option(x.id + (x.domain ? " · " + x.domain : ""), x.id)),
+    );
+    search.hidden = list.hidden = !items.length;
+  }
+  function reset() {
+    seq++;
+    items = [];
+    loaded = 0;
+    search.value = "";
+    hint.textContent = "";
+    render();
+  }
+  const refresh = filmButton(
+    "拉取模型",
+    async () => {
+      const config = { kind: kind(), url: url.value.trim(), key: key.value.trim() };
+      if (!config.url) {
+        hint.textContent = "先填写 API 根地址。";
+        return;
+      }
+      const stamp = ++seq;
+      hint.textContent = "正在读取模型目录…";
+      try {
+        const data = await post("/studio/models", config);
+        if (seq !== stamp || config.url !== url.value.trim() || config.key !== key.value.trim()) return;
+        items = data.items;
+        loaded = Date.now();
+        search.value = "";
+        render();
+        hint.textContent =
+          "可见 " +
+          items.length +
+          " 个模型" +
+          (data.truncated ? "（仅显示前 2000 个）" : "") +
+          "，未验证生成权限。可直接手填 ID。";
+        refresh.textContent = "刷新模型";
+      } catch (e) {
+        if (stamp === seq) hint.textContent = e.message + (items.length ? " · 已保留上次列表" : " · 可手填 ID");
+      }
+    },
+    "soft",
+  );
+  function addressChanged() {
+    if (url.value.trim() === root) return;
+    if (root && key.value) {
+      key.value = "";
+      if (url === customAiUrl) saveCustomAi();
+    }
+    root = url.value.trim();
+    reset();
+  }
+  url.addEventListener("input", addressChanged);
+  url.addEventListener("change", addressChanged);
+  key.addEventListener("input", reset);
+  search.addEventListener("input", render);
+  list.addEventListener("change", () => {
+    if (!list.value) return;
+    model.value = list.value;
+    model.dispatchEvent(new Event("input", { bubbles: true }));
+    if (loaded && Date.now() - loaded > 600000) hint.textContent = "列表已超过十分钟，建议刷新。";
+  });
+  box.append(refresh, hint, search, list);
+  render();
+  return () => {
+    root = url.value.trim();
+    reset();
+  };
+}
+function setFilmPresets() {
+  const sel = film("preset"),
+    previous = sel.value;
+  const opts = presetChoices.flatMap((p) =>
+    [...new Set(presetDurations(p))]
+      .filter((n) => n === 15 || n === 30)
+      .map((n) => {
+        const el = new Option(p.label + " · " + n + " 秒 / 段", JSON.stringify([p.name, n]));
+        return el;
+      }),
+  );
+  if (!opts.length) opts.push(new Option("请先在创作页连接 H3", ""));
+  sel.replaceChildren(...opts);
+  const same = opts.find((o) => o.value === previous);
+  sel.value = (
+    same ||
+    opts.find((o) => o.value && JSON.parse(o.value)[0] === selectedPreset()?.name) ||
+    opts[0]
+  ).value;
+  if (previous !== sel.value || film("targets").dataset.server !== status?.baseUrl) {
+    dirtyFilm();
+    film("targets").dataset.server = status?.baseUrl || "";
+  }
+  estimateFilm();
+}
+function studioRefs() {
+  return checkedFilm("refs") ? references.slice(0, 4) : [];
+}
+function refreshThumbs() {
+  const box = film("thumbs");
+  box.replaceChildren(
+    ...references.slice(0, 4).map((ref) => {
+      const img = element("img");
+      img.src = ref.url || "";
+      img.alt = ref.label || "参考图";
+      return img;
+    }),
+  );
+  if (!references.length) box.textContent = "创作页还没有图片，可先生成或上传。";
+}
+function filmPlan() {
+  const [preset, seconds] = JSON.parse(film("preset").value || "[null,30]");
+  const length = Number(film("length").value);
+  const shortPreset = length === 300 && seconds === 30 ? film("mix").value : "";
+  const count = shortPreset ? 14 : length / seconds;
+  const needs = Array.from(film("roles").querySelectorAll("input:checked"), (x) => x.value);
+  const text = (checkedFilm("manual") ? 0 : count + 1) + (checkedFilm("validate") ? count : 0);
+  const costs = Object.fromEntries(
+    ["text", "video", "images", "short"].map((k) => [k, Number($("#cost-" + k).value) || 0]),
+  );
+  return {
+    length,
+    preset,
+    shortPreset,
+    seconds,
+    needs,
+    count,
+    text,
+    costs,
+    limit: count + text + needs.length,
+    budget: Number(film("budget").value) || 0,
+    mode: valueOfFilm("mode"),
+    validate: checkedFilm("validate"),
+    continuity: checkedFilm("continuity"),
+  };
+}
+function estimateFilm() {
+  const [name, sec] = JSON.parse(film("preset").value || "[null,30]");
+  const base = presetChoices.find((x) => x.name === name);
+  const portrait = (x) => (x.width && x.height ? x.width < x.height : x.name.includes("portrait"));
+  const compatible =
+    base && sec === 30 && film("length").value === "300"
+      ? presetChoices.filter((x) => portrait(x) === portrait(base) && presetDurations(x).includes(15))
+      : [];
+  const mix = film("mix"),
+    prev = mix.value;
+  const signature = JSON.stringify(compatible.map((x) => [x.label, x.name]));
+  if (mix.dataset.sig !== signature) {
+    mix.replaceChildren(
+      new Option("统一使用 30 秒", ""),
+      ...compatible.map((x) => new Option("混合 6 × 30 + 8 × 15 · " + x.label, x.name)),
+    );
+    mix.dataset.sig = signature;
+    if (compatible.some((x) => x.name === prev)) mix.value = prev;
+  }
+  film("mix-box").hidden = !compatible.length;
+  const a = filmPlan(),
+    n = a.count;
+  const mixed = !!a.shortPreset;
+  film("short-price").hidden = !mixed;
+  const sum =
+    (mixed ? a.costs.video * 6 + a.costs.short * 8 : a.costs.video * n) +
+    a.costs.text * a.text +
+    a.costs.images * a.needs.length;
+  const known = !!(
+    a.costs.video &&
+    (!mixed || a.costs.short) &&
+    (!a.text || a.costs.text) &&
+    (!a.needs.length || a.costs.images)
+  );
+  film("duration").textContent = mixed ? "6 × 30 秒 + 8 × 15 秒" : n + " 段 × " + a.seconds + " 秒";
+  film("count").textContent = "上限 " + a.limit + " 次";
+  film("track").replaceChildren(
+    ...Array.from({ length: n }, (_, i) => element("i", mixed && i >= 4 && i < 12 ? "short" : "")),
+  );
+  film("breakdown").textContent =
+    a.text +
+    " 次文本或复核 · " +
+    a.needs.length +
+    " 张新图 · " +
+    n +
+    " 次视频" +
+    (known ? " · 预计 " + Number(sum.toFixed(6)) : " · 未填全单价，按次数控制");
+  const hostOf = (s) => {
+    try {
+      return new URL(s).host;
+    } catch {
+      return "待设置";
+    }
+  };
+  film("targets").textContent = [
+    "H3 " + hostOf(status?.baseUrl),
+    a.text ? "分镜 " + hostOf(film("chat-url").value) : "",
+    a.needs.length ? "图片 " + hostOf(film("img-url").value) : "",
+    "发送已有图片 " + studioRefs().length + " 张",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  film("manual-box").hidden = !checkedFilm("manual");
+  film("create").disabled = creatingFilm || !checkedFilm("consent") || !a.preset || !sessionReady;
+}
+function dirtyFilm() {
+  film("consent").checked = false;
+  queuedFilm = "";
+}
+function importStory() {
+  const story =
+    lockedExcerpt ||
+    selectedDialogues().map(formatDialogue).join("\n\n") ||
+    storyContext?.text ||
+    manualPrompt() ||
+    prompt.value;
+  const next = [
+    story,
+    includeChar.checked && bibleText.value.trim() ? "外观设定：" + bibleText.value.trim() : "",
+    focusNote.value.trim(),
+    directorExtra.value.trim(),
+  ]
+    .filter(Boolean)
+    .join("\n");
+  if (!next) {
+    studioNotice("请先选择对话，或直接填写剧情。", true);
+    return;
+  }
+  if (film("story").value && film("story").value !== next && !window.confirm("替换长片页中的剧情？")) return;
+  film("story").value = next;
+  if (!film("title").value) film("title").value = (composerCharacter().name || next).slice(0, 24);
+  if (optTotalDuration.value !== "preset") film("length").value = optTotalDuration.value;
+  dirtyFilm();
+  estimateFilm();
+}
+async function photoInputs(refs) {
+  const result = [];
+  for (const ref of refs) {
+    if (!ref.url && !ref.file) throw Error("该参考图原图已不可用，请重新选图。");
+    const img = element("img");
+    const tmp = ref.file ? URL.createObjectURL(ref.file) : null;
+    try {
+      const src = tmp || ref.url;
+      if (new URL(src, location.href).origin !== location.origin) img.crossOrigin = "anonymous";
+      img.src = src;
+      await img.decode();
+      const ratio = Math.min(1, 1536 / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(img.naturalWidth * ratio));
+      c.height = Math.max(1, Math.round(img.naturalHeight * ratio));
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "white";
+      ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      result.push(c.toDataURL("image/jpeg", 0.91));
+    } catch {
+      throw Error("无法读取参考图，请下载后从创作页重新上传。");
+    } finally {
+      if (tmp) URL.revokeObjectURL(tmp);
+    }
+  }
+  return result;
+}
+async function drawFilmPhoto() {
+  const p = filmProvider("img"),
+    text = valueOfFilm("photo-prompt"),
+    src = studioRefs();
+  if (!p.url || !p.model || !text) throw Error("请先在「分镜与图片模型」填写图片地址、模型及图片描述。");
+  if (references.length >= referenceLimit()) throw Error("当前预设没有剩余图片位。");
+  if (
+    !window.confirm(
+      "将向 " +
+        new URL(p.url).host +
+        " 提交一次" +
+        (src.length ? src.length + " 张参考图编辑" : "文生图") +
+        "，可能计费。继续？",
+    )
+  )
+    return;
+  const session = composerSession;
+  studioNotice("正在生成单张参考图，请勿重复提交。");
+  const response = await fetch("/__h3/api/studio/image", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "same-origin",
+    body: JSON.stringify({
+      ...p,
+      prompt: text,
+      refs: await photoInputs(src),
+      vertical: presetAspect(selectedPreset()).startsWith("竖"),
+    }),
+  });
+  if (!response.ok)
+    throw Error((await response.json().catch(() => ({}))).error?.message || "图片请求失败，请核对上游状态");
+  const file = await readBoundedBlob(response, 12 * 1024 * 1024, "图片超过 12 MiB");
+  const link = URL.createObjectURL(file);
+  if (drawingUrl) URL.revokeObjectURL(drawingUrl);
+  drawingUrl = link;
+  const img = element("img");
+  img.src = link;
+  img.alt = "生成参考图";
+  const download = element("a", "btn sm", "保存原图");
+  download.href = link;
+  download.download = "参考图." + file.type.split("/")[1];
+  film("drawn").replaceChildren(img, download);
+  if (session === composerSession && references.length < referenceLimit() && !submitting && !compilation) {
+    const url = URL.createObjectURL(file);
+    references.push({ url, file, objectUrl: url, role: "构图插图", label: "构图插图" });
+    resetDraftKey();
+    renderComposer();
+    refreshThumbs();
+    dirtyFilm();
+    estimateFilm();
+    studioNotice("参考图已加入创作页。如需长片使用，请勾选「带入创作页参考图」。");
+  } else studioNotice("画面已生成，创作页状态已变化，请保存原图。");
+}
+async function createFilmProject() {
+  if (creatingFilm || !sessionReady || !checkedFilm("consent")) return;
+  creatingFilm = true;
+  estimateFilm();
+  try {
+    const a = filmPlan(),
+      refs = studioRefs();
+    const title = valueOfFilm("title"),
+      story = valueOfFilm("story");
+    if (!title || (!story && !checkedFilm("manual"))) throw Error("请填写片名和剧情。");
+    if ([a.budget, ...Object.values(a.costs)].some((x) => x < 0)) throw Error("预算和单价不能为负。");
+    const chat = a.text ? filmProvider("chat") : undefined;
+    const image = a.needs.length ? filmProvider("img") : undefined;
+    if ([chat, image].some((p) => p && (!p.url || !p.model))) {
+      film("connections").open = true;
+      throw Error("请设置本次使用的分镜和图片连接，可点「载入当前分镜连接」。");
+    }
+    const segments = checkedFilm("manual")
+      ? valueOfFilm("scripts")
+          .split(/^\s*===\s*$/m)
+          .map((s) => ({ prompt: s.trim().replace(/^\[切场\]\s*/, ""), cut: s.trim().startsWith("[切场]") }))
+      : undefined;
+    if (segments && (segments.length !== a.count || segments.some((s) => !s.prompt)))
+      throw Error("请填写 " + a.count + " 段剧本，各段用单独一行 === 隔开。");
+    if (!queuedFilm) queuedFilm = crypto.randomUUID();
+    const id = queuedFilm;
+    studioNotice("正在核对预设、素材和授权…");
+    const inputs = await photoInputs(refs);
+    if (queuedFilm !== id || !checkedFilm("consent")) throw Error("参数发生了变更，请重新确认。");
+    const result = await post(filmEndpoint, {
+      ...a,
+      title,
+      story,
+      segments,
+      chat,
+      image,
+      refs: inputs,
+      labels: refs.map((x) => x.label || x.role),
+      id,
+      authorize: true,
+    });
+    currentProject = result.id;
+    dirtyFilm();
+    studioNotice("项目已登记，关页后由后台继续执行。");
+    await refreshStudio();
+    $(".body").scrollTop = 0;
+  } finally {
+    creatingFilm = false;
+    estimateFilm();
+  }
+}
+
+function stopStudioWatch() {
+  clearTimeout(projectWatch);
+  projectSeq++;
+  sessionReady = false;
+}
+const filmTime = (s) => String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
+function filmTextDownload(p, format) {
+  let text = "";
+  if (format === "srt") {
+    text = p.subtitles;
+    if (!text) throw Error("尚未填写字幕，可在各段内编辑。");
+  } else
+    text = [
+      p.title,
+      p.outline,
+      ...p.clips.map((x, i) => "第 " + (i + 1) + " 段 · " + filmTime(x.start) + "\n" + x.prompt),
+    ].join("\n\n");
+  const url = URL.createObjectURL(new Blob(["\ufeff", text], { type: "text/plain;charset=utf-8" }));
+  const a = element("a");
+  a.href = url;
+  a.download = p.title + "." + format;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+function renderFilm(p) {
+  const container = film("project"),
+    base = "/__h3/api/studio/projects/" + p.id + "/media/";
+  const expanded = new Set(Array.from(container.querySelectorAll("details[open]"), (x) => x.dataset.id));
+  const title = element("div", "field-head");
+  title.append(element("strong", "", p.title), element("span", "hint", p.done + " / " + p.total + " 段"));
+  const progress = element("progress");
+  progress.value = p.done;
+  progress.max = p.total;
+  progress.setAttribute("aria-label", "拍摄进度");
+  const info = element("div", "card");
+  info.append(
+    title,
+    progress,
+    element(
+      "p",
+      "film-info",
+      p.control === "cancel" ? "正在取消…" : p.control === "pause" ? "等待在途任务结束后暂停…" : p.message,
+    ),
+    element(
+      "p",
+      "hint",
+      p.source +
+        " · " +
+        p.preset +
+        " · " +
+        (p.totalSeconds || p.shotSeconds * p.total) +
+        " 秒 · 请求 " +
+        p.used +
+        " / " +
+        p.limit +
+        (p.budget ? " · 预计已占 " + p.spent + " / " + p.budget : " · 按次数限制"),
+    ),
+  );
+  if (p.report) info.append(element("p", "hint", "最近一次视觉复核 · " + p.report));
+  const actions = element("div", "film-actions");
+  function link(key, label, download = true) {
+    const a = element("a", "btn sm", label);
+    a.href = base + key + (download ? "?download" : "");
+    if (download) a.download = "";
+    return a;
+  }
+  const createPlayer = (key) => {
+    const video = element("video");
+    video.controls = true;
+    video.playsInline = true;
+    video.preload = "none";
+    video.src = base + key;
+    return video;
+  };
+  async function act(action, data = {}) {
+    if (currentProject !== p.id || filmWatchBusy) return;
+    filmWatchBusy = true;
+    try {
+      await post(filmEndpoint + "/" + p.id + "/action", { action, revision: p.revision, ...data });
+      if (action === "delete") currentProject = "";
+      studioNotice();
+      await refreshStudio();
+    } finally {
+      filmWatchBusy = false;
+    }
+  }
+  if (p.master) {
+    const player = createPlayer(p.master);
+    const cover = p.clips[0].takes[p.clips[0].selected]?.tail;
+    if (cover) player.poster = base + cover;
+    info.append(player, link(p.master, "下载完整 MP4"));
+    if (cover) info.append(link(cover, "下载封面帧"));
+  }
+  if (p.active) actions.append(filmButton("暂停后续", () => act("pause")));
+  if (p.active || p.job)
+    actions.append(
+      filmButton(
+        "取消任务",
+        () => window.confirm("尝试取消在途任务，已发生的费用不会退回。") && act("cancel"),
+        "danger",
+      ),
+    );
+  if (!p.active) {
+    if (p.pending) {
+      const pending = p.pending;
+      info.append(element("p", "hint", "核对请求 " + pending.key + " · " + pending.kind));
+      if (pending.kind === "video")
+        actions.append(
+          filmButton("关联上游任务号", () => {
+            const id = window.prompt("请输入上游已受理的原任务号");
+            if (id) return act("link", { job: id.trim() });
+          }),
+        );
+      actions.append(
+        filmButton(
+          "已核对，解除冻结",
+          () =>
+            window.confirm("确认已查过上游记录？解除后可重新提交，可能产生额外费用。") &&
+            act("ack", { confirm: true }),
+          "danger",
+        ),
+      );
+    } else {
+      if (!p.master && p.phase !== "cancelled")
+        actions.append(filmButton(p.job ? "继续查询" : "继续制作", () => act("resume"), "primary"));
+      if (p.clips.every((c) => c.takes[c.selected] && !c.stale))
+        actions.append(filmButton("仅重新合片", () => act("export"), "soft"));
+      if (p.used < 100)
+        actions.append(
+          filmButton("追加上限", () => {
+            const count = Number(window.prompt("追加多少次请求？本项目最多 100 次。", "1"));
+            if (!count) return;
+            const budget = p.budget ? Number(window.prompt("追加多少预算？", "0")) : 0;
+            return act("extend", { count, budget });
+          }),
+        );
+      if (!p.job)
+        actions.append(
+          filmButton(
+            "删除项目",
+            () => window.confirm("删除该项目的全部片段、成片和凭据？此操作不可撤销。") && act("delete"),
+            "danger",
+          ),
+        );
+    }
+  }
+  actions.append(
+    filmButton("导出分镜", () => filmTextDownload(p, "txt")),
+    filmButton("字幕 SRT", () => filmTextDownload(p, "srt")),
+  );
+  info.append(actions);
+  const detail = (label, id) => {
+    const d = element("details", "fold");
+    d.dataset.id = id;
+    d.open = expanded.has(id);
+    d.append(element("summary", "", label));
+    const body = element("div", "fold-body");
+    d.append(body);
+    return [d, body];
+  };
+  const [plan, body] = detail("大纲、素材与请求记录", "plan");
+  body.append(
+    element("p", "film-text", p.outline || "等待大纲"),
+    element("p", "hint", [p.model, p.drawing].filter(Boolean).join(" · ")),
+  );
+  const thumbs = element("div", "film-thumbs");
+  p.images.forEach((x) => {
+    const a = link(x.key, "");
+    a.className = "";
+    const img = element("img");
+    img.src = base + x.key;
+    img.alt = x.label;
+    a.append(img, element("span", "", x.label));
+    thumbs.append(a);
+  });
+  body.append(thumbs);
+  for (const [i, x] of p.exports.entries())
+    body.append(link(x.file, "成片版本 " + (i + 1) + " · " + new Date(x.at).toLocaleString()));
+  const kindNames = { text: "分镜或复核", images: "图片", video: "视频" };
+  const stateNames = {
+    done: "完成",
+    accepted: "已接单",
+    pending: "待核对",
+    acknowledged: "已核对",
+    linked: "已关联",
+    archived: "已归档",
+    failed: "失败",
+    cancelled: "已取消",
+    rejected: "已拒绝",
+  };
+  body.append(
+    element(
+      "p",
+      "film-text",
+      p.log
+        .map((x) =>
+          [
+            kindNames[x.kind],
+            x.clip >= 0 ? "第 " + (x.clip + 1) + " 段" : "",
+            stateNames[x.status] || x.status,
+            x.job || "",
+            new Date(x.at).toLocaleTimeString(),
+          ]
+            .filter(Boolean)
+            .join(" · "),
+        )
+        .join("\n"),
+    ),
+  );
+  const nodes = [info, plan];
+  const editable = !p.active && !p.pending && !p.job;
+  p.clips.forEach((clip, i) => {
+    const take = clip.takes[clip.selected];
+    const label = clip.stale
+      ? "待核对"
+      : take
+        ? "已完成 · V" + (clip.selected + 1)
+        : clip.prompt
+          ? "待拍摄"
+          : "待分镜";
+    const [d, b] = detail(
+      filmTime(clip.start) + " – " + filmTime(clip.start + clip.seconds) + "　" + label,
+      "c" + i,
+    );
+    d.querySelector("summary").className = clip.stale ? "film-warn" : take ? "film-done" : "";
+    if (take) {
+      const video = createPlayer(take.key);
+      if (take.tail) video.poster = base + take.tail;
+      d.addEventListener("toggle", () => {
+        if (!d.open) video.pause();
+      });
+      b.append(video);
+      const row = element("div", "film-actions");
+      row.append(link(take.key, "下载片段"));
+      if (take.tail) row.append(link(take.tail, "保存尾帧"));
+      b.append(row);
+    }
+    if (editable && (clip.takes.length > 1 || (!take && clip.takes.length))) {
+      const versions = element("div", "film-actions");
+      clip.takes.forEach((x, k) => {
+        if (k !== clip.selected)
+          versions.append(
+            link(x.key, "下载 V" + (k + 1)),
+            filmButton("恢复 V" + (k + 1), () => act("select", { index: i, take: k })),
+          );
+      });
+      b.append(versions);
+    }
+    if (!editable) {
+      b.append(element("p", "film-text", clip.prompt || "等待分镜生成"));
+      nodes.push(d);
+      return;
+    }
+    if (clip.stale) b.append(filmButton("已检查，保留当前衔接", () => act("keep", { index: i }), "soft"));
+    if (take && !take.tail && !take.skipFrame)
+      b.append(filmButton("跳过提帧，下段切场", () => act("skip-frame", { index: i })));
+    const script = element("textarea");
+    script.rows = 5;
+    script.value = clip.prompt;
+    script.setAttribute("aria-label", "第 " + (i + 1) + " 段分镜");
+    const cut = element("input");
+    cut.type = "checkbox";
+    cut.checked = clip.cut;
+    cut.disabled = !p.inspect || i === 0;
+    const tag = element("label", "check-row");
+    tag.append(cut, "切场，不接上一段尾帧");
+    b.append(
+      script,
+      tag,
+      filmButton(
+        take ? "重拍这一段 · 消耗额度" : "保存分镜",
+        () => {
+          if (take && !window.confirm("重拍本段？旧版将保留，未确认的后续衔接将停下来复核。")) return;
+          return act(take ? "retake" : "edit", { index: i, prompt: script.value, cut: cut.checked, confirm: true });
+        },
+        "soft",
+      ),
+    );
+    const caption = element("input");
+    caption.value = clip.caption;
+    caption.maxLength = 300;
+    caption.placeholder = "本段字幕，如 [1-5s] 末班车到了";
+    caption.setAttribute("aria-label", "第 " + (i + 1) + " 段字幕");
+    b.append(
+      caption,
+      element("p", "hint", "不写时间则显示前 6 秒。修改后可仅重新合片，不用重拍。"),
+      filmButton("保存字幕", () => act("caption", { index: i, caption: caption.value })),
+    );
+    nodes.push(d);
+  });
+  container.replaceChildren(...nodes);
+}
+async function refreshStudio(quiet = false) {
+  if (!dialog.open || selectedTab !== "studio" || !status?.authenticated) return;
+  const seq = ++projectSeq;
+  clearTimeout(projectWatch);
+  const live = () => dialog.open && selectedTab === "studio" && projectSeq === seq;
+  refreshThumbs();
+  setFilmPresets();
+  if (!status.studioReady) {
+    sessionReady = false;
+    film("health").textContent =
+      "后台未配置。长片需要站点口令、D1、R2 和媒体进程。可先规划，设置口令后可拉取模型和单独生图。";
+    estimateFilm();
+    return;
+  }
+  try {
+    const list = await request(filmEndpoint);
+    if (!live()) return;
+    sessionReady = true;
+    film("health").textContent = list.online
+      ? "后台最近在线 · 可关页继续"
+      : "后台尚未签到 · 已提交项目将在媒体进程启动后处理";
+    if (!quiet) {
+      film("list").replaceChildren(
+        new Option("＋ 新建长片", ""),
+        ...list.items.map(
+          (x) =>
+            new Option(x.title + (x.active ? " · 进行中" : x.phase === "done" ? " · 已完成" : " · 待处理"), x.id),
+        ),
+      );
+      if (currentProject && !list.items.some((x) => x.id === currentProject)) currentProject = "";
+      film("list").value = currentProject;
+    }
+    film("editor").hidden = !!currentProject;
+    film("project").hidden = !currentProject;
+    if (!currentProject) {
+      projectView = null;
+      film("project").replaceChildren();
+      return;
+    }
+    const p = await request(filmEndpoint + "/" + currentProject);
+    if (!live() || p.id !== currentProject) return;
+    if (!quiet || projectView?.revision !== p.revision || p.control !== projectView?.control) renderFilm(p);
+    projectView = p;
+    if (!p.active && quiet)
+      film("list").selectedOptions[0].textContent = p.title + (p.phase === "done" ? " · 已完成" : " · 待处理");
+  } catch (e) {
+    if (live()) studioNotice(e.message, true);
+  } finally {
+    if (live()) {
+      estimateFilm();
+      if (currentProject && projectView?.active) projectWatch = setTimeout(() => refreshStudio(true), 6000);
+    }
+  }
+}
+function initStudio() {
+  const resetCustom = bindCatalog($("#custom-catalog"), customAiUrl, customAiKey, customAiModel, () => "chat");
+  customAiClear.addEventListener("click", resetCustom);
+  const resetChat = bindCatalog(
+    film("chat-catalog"),
+    film("chat-url"),
+    film("chat-key"),
+    film("chat-model"),
+    () => "chat",
+  );
+  const resetImage = bindCatalog(film("img-catalog"), film("img-url"), film("img-key"), film("img-model"), () =>
+    valueOfFilm("type"),
+  );
+  const run = (fn) => async () => {
+    try {
+      await fn();
+    } catch (e) {
+      studioNotice(e.message, true);
+    }
+  };
+  film("refresh").onclick = () => {
+    studioNotice();
+    void refreshStudio();
+  };
+  film("list").onchange = () => {
+    currentProject = film("list").value;
+    projectView = null;
+    film("project").replaceChildren();
+    studioNotice();
+    void refreshStudio();
+  };
+  film("editor").addEventListener("input", (e) => {
+    if (e.target !== film("consent")) dirtyFilm();
+    estimateFilm();
+  });
+  film("type").onchange = () => {
+    const ark = valueOfFilm("type") === "seedream";
+    film("img-url").value = ark ? "https://ark.cn-beijing.volces.com/api/v3" : "https://api.openai.com/v1";
+    film("img-key").value = "";
+    film("img-model").value = ark ? "doubao-seedream-5-5-261028" : "";
+    resetImage();
+    dirtyFilm();
+    estimateFilm();
+  };
+  film("forget").onclick = () => {
+    film("img-key").value = film("chat-key").value = "";
+    resetChat();
+    resetImage();
+    dirtyFilm();
+    estimateFilm();
+  };
+  film("read-chat").onclick = run(async () => {
+    const conf = await readChatSettings();
+    film("chat-url").value = conf.apiUrl || "";
+    film("chat-key").value = conf.apiKey || "";
+    film("chat-model").value = compileModel.value === "fast" && conf.fastModel ? conf.fastModel : conf.model || "";
+    resetChat();
+    dirtyFilm();
+    estimateFilm();
+  });
+  film("draw").onclick = run(async () => {
+    film("draw").disabled = true;
+    try {
+      await drawFilmPhoto();
+    } finally {
+      film("draw").disabled = false;
+    }
+  });
+  film("parts").onclick = run(() => {
+    const a = filmPlan();
+    const text = scriptParts.flatMap((part, i) =>
+      a.seconds === 15 || (a.shortPreset && i >= 4 && i < 8) ? splitSubParts(part.text) : [part.text],
+    );
+    if (!text.length || text.length !== a.count)
+      throw Error("分部数量不匹配。15 秒模式要求每个分部有两个完整半段，中文整段可选择 30 秒。");
+    film("scripts").value = text.join("\n===\n");
+    dirtyFilm();
+    estimateFilm();
+  });
+  film("create").onclick = run(createFilmProject);
+  film("import").onclick = importStory;
+  $("#to-studio").onclick = () => {
+    currentProject = "";
+    selectTab("studio");
+    importStory();
+  };
+}
+
   loadPrefs();
+  initStudio();
   loadCachedPresets();
   loadHistory();
   loadPendingSubmissions();

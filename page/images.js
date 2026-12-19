@@ -5,6 +5,266 @@
     if (!E || E.version !== 2 || !P) return;
     const prefix = 'rp_hub_image_renders_', tasks = new Map(), writes = new Set(), retired = new Set(), failures = new Map();
     const params = ['tag', 'model', 'artist', 'size', 'steps', 'scale', 'cfg', 'sampler', 'negative', 'nocache', 'noise_schedule'];
+    // Only remember the channel outside the sync namespace. Keys stay in path-scoped HttpOnly cookies.
+    const channelKey = 'rp-image-channel-v1';
+    const channels = {
+        gpt: { label: 'GPT Image', endpoint: 'https://api.openai.com/v1', options: [['auto', '自动'], ['low', '低'], ['medium', '中'], ['high', '高']] },
+        seedream: { label: 'Seedream 5.5', endpoint: 'https://ark.cn-beijing.volces.com/api/v3', options: [['2K', '2K'], ['1.5K', '1.5K'], ['1K', '1K']] }
+    };
+    function channel() {
+        const name = localStorage.getItem(channelKey);
+        return Object.hasOwn(channels, name) ? name : '';
+    }
+    async function callImage(input) {
+        const password = localStorage.getItem(RPCore.KEYS.password);
+        if (!password) throw new Error('请先在云同步中填写站点口令，再打开生图设置。');
+        const response = await fetch('/api/rp-image/custom', {
+            method: 'POST', signal: AbortSignal.timeout(input.action === 'generate' ? 300000 : 15000),
+            headers: { 'content-type': 'application/json', 'x-rp-sync-password': password },
+            body: JSON.stringify(input)
+        });
+        if (!response.ok) {
+            const data = await response.json().catch(() => ({}));
+            throw new Error(data.error || '生图请求失败，HTTP ' + response.status);
+        }
+        return input.action === 'generate' ? response : response.json();
+    }
+    // Credentials are never copied into RP records, local storage or the model dropdown.
+    async function pictureData(blob) {
+        if (!blob?.size || blob.size > 6 * 1024 ** 2 || !/^image\/(png|jpeg|webp)$/.test(blob.type)) {
+            throw new Error('请选择 6 MiB 以内的 PNG、JPEG 或 WebP 图片。');
+        }
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        let binary = '';
+        for (let i = 0; i < bytes.length; i += 16384) binary += String.fromCharCode(...bytes.subarray(i, i + 16384));
+        return 'data:' + blob.type + ';base64,' + btoa(binary);
+    }
+    function openStudio(card) {
+        const original = card && cardTasks.get(card);
+        if (card && (!original || original.job.status !== 'done')) return;
+        const owner = original && E.context?.(card);
+        if (card && !owner) return;
+        const dialog = document.createElement('dialog');
+        dialog.className = 'rp-pictures';
+        dialog.setAttribute('aria-label', '生图设置');
+        dialog.innerHTML = `
+          <style>
+            .rp-pictures{--ink:#182839;--soft:#536475;--line:#d4dfe7;--accent:#12645b;--paper:#fff;--slab:#f1f6f7;
+              width:min(520px,calc(100vw - 24px));background:var(--paper);color:var(--ink);border:1px solid var(--line);
+              padding:0;border-radius:20px;max-height:90dvh;margin:auto;box-shadow:0 24px 88px #081a3040;font:14px/1.55 system-ui,sans-serif;overscroll-behavior:contain}
+            .rp-pictures::backdrop{background:#0a192d85}
+            .rp-pictures *{box-sizing:border-box;min-width:0}
+            .rp-pictures header,.rp-pictures .rp-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+            .rp-pictures header{padding:15px 20px;justify-content:space-between;border-bottom:1px solid var(--line)}
+            .rp-pictures h2{font:650 19px/1.3 system-ui;margin:0;color:inherit}
+            .rp-pictures section,.rp-pictures fieldset{display:grid;gap:14px;padding:0;margin:0;border:0}
+            .rp-pictures section{padding:18px 20px}
+            .rp-pictures label{display:grid;gap:5px;font-weight:600}
+            .rp-pictures p{color:var(--soft);margin:0;overflow-wrap:anywhere;font-size:13px}
+            .rp-pictures input,.rp-pictures select,.rp-pictures textarea,.rp-pictures button{border:1px solid var(--line);
+              min-height:42px;border-radius:10px;padding:8px 10px;font:inherit;color:inherit;background:var(--paper);width:100%}
+            .rp-pictures button{width:auto;cursor:pointer;font-weight:600}
+            .rp-pictures button:disabled{opacity:.55;cursor:wait}
+            .rp-pictures .rp-main{background:var(--accent);border-color:var(--accent);color:white;flex:1}
+            .rp-pictures .rp-pair{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px}
+            .rp-pictures details{padding:12px;border-radius:12px;background:var(--slab)}
+            .rp-pictures summary{cursor:pointer;font-weight:600}
+            .rp-pictures details>*+*{margin-top:10px}
+            .rp-pictures img{width:100%;max-height:210px;object-fit:contain;border-radius:10px}
+            .rp-pictures [hidden]{display:none!important}
+            .rp-pictures [role=status]{color:var(--accent);font-weight:600}
+            .rp-pictures [role=status][data-error=true]{color:#c64444}
+            @media(prefers-color-scheme:dark){.rp-pictures{--ink:#eff4fc;--soft:#b7c4d5;--line:#3a4a5d;--paper:#172434;--slab:#213244;--accent:#24796f;color-scheme:dark}.rp-pictures [role=status]{color:#7de7cd}.rp-pictures [role=status][data-error=true]{color:#ff9999}}
+          </style>
+          <header><h2>生图设置</h2><button data-act="close" aria-label="关闭">关闭</button></header>
+          <section>
+            <p data-act="current"></p>
+            <fieldset>
+              <label>接口类型<select data-act="provider"><option value="gpt">GPT Image</option><option value="seedream">Seedream 5.5</option></select></label>
+              <label>接口地址<input data-act="endpoint" type="url" spellcheck="false" autocomplete="off"></label>
+              <label>API Key<input data-act="key" type="password" autocomplete="new-password"></label>
+              <div class="rp-pair">
+                <label>模型 ID<input data-act="model" spellcheck="false" placeholder="可手动填写"></label>
+                <button data-act="list">拉取模型</button>
+              </div>
+              <select data-act="models" aria-label="模型列表" hidden></select>
+              <label><span data-act="quality"></span><select data-act="option"></select></label>
+              <p>保存后，聊天自动出图与重绘将使用此接口。密钥仅保存在本站浏览器的 HttpOnly Cookie 中，30 天过期，不参与云同步。</p>
+              <div class="rp-actions"><button data-act="save" class="rp-main">保存并启用</button><button data-act="reset">用原服务</button><button data-act="clear">清除此密钥</button></div>
+              <details>
+                <summary>单独生图或使用参考图</summary>
+                <label>画面描述<textarea data-act="prompt" rows="3" placeholder="描述希望保留和调整的细节"></textarea></label>
+                <label>画面比例<select data-act="size"><option>竖图</option><option>横图</option><option>方图</option></select></label>
+                <label>参考图（可选，最多 6 MiB）<input data-act="file" type="file" accept="image/png,image/jpeg,image/webp"></label>
+                <img data-act="preview" alt="本次参考图" hidden>
+                <button data-act="remove" hidden>移除参考图</button>
+                <p data-act="cost"></p>
+                <button data-act="generate" class="rp-main">保存配置并生成 1 张</button>
+                <img data-act="result" alt="生图结果" hidden>
+              </details>
+            </fieldset>
+            <p data-act="notice" role="status"></p>
+          </section>`;
+        const el = key => dialog.querySelector('[data-act="' + key + '"]');
+        const form = dialog.querySelector('fieldset');
+        let reference, outputUrl;
+        const message = (text, error = false) => { el('notice').textContent = text; el('notice').dataset.error = String(error); };
+        function showChannel() {
+            el('current').textContent = '当前聊天生图 · ' + (channels[channel()]?.label || '原服务');
+        }
+        function useReference(value) {
+            reference = value;
+            el('preview').hidden = el('remove').hidden = !value;
+            if (value) el('preview').src = value;
+            else { el('preview').removeAttribute('src'); el('file').value = ''; }
+        }
+        async function locked(fn) {
+            if (form.disabled) return;
+            form.disabled = true;
+            message('处理中…');
+            try { await fn(); } catch (e) { message(e.message, true); }
+            finally { form.disabled = false; }
+        }
+        const profile = () => ({ provider: el('provider').value, endpoint: el('endpoint').value.trim(),
+            key: el('key').value.trim(), model: el('model').value.trim(), option: el('option').value });
+        async function loadProfile() {
+            const provider = el('provider').value, item = channels[provider];
+            el('endpoint').value = item.endpoint;
+            el('model').value = el('key').value = '';
+            el('key').placeholder = '请输入 API Key';
+            el('quality').textContent = provider === 'gpt' ? '画质' : '分辨率';
+            el('models').hidden = true;
+            el('option').replaceChildren(...item.options.map(([id, title]) => new Option(title, id)));
+            const saved = await callImage({ action: 'status', provider });
+            if (saved.configured) {
+                for (const key of ['endpoint', 'model', 'option']) el(key).value = saved[key];
+                el('key').placeholder = '已保存，地址不变可留空';
+            }
+            message('');
+        }
+        async function saveProfile(activate) {
+            const data = profile();
+            const saved = await callImage({ ...data, action: 'save' });
+            el('key').value = '';
+            el('key').placeholder = '已保存，地址不变可留空';
+            el('endpoint').value = saved.endpoint;
+            if (activate) localStorage.setItem(channelKey, data.provider);
+            showChannel();
+            message(activate ? '已启用 ' + channels[data.provider].label : '正在生成，请勿重复提交…');
+            return data.provider;
+        }
+        el('close').onclick = () => dialog.close();
+        dialog.addEventListener('close', () => {
+            if (outputUrl) URL.revokeObjectURL(outputUrl);
+            useReference();
+            el('key').value = '';
+            dialog.remove();
+        });
+        el('provider').value = channel() || 'gpt';
+        el('provider').onchange = () => locked(loadProfile);
+        el('endpoint').oninput = () => { el('models').hidden = true; el('key').value = ''; el('key').placeholder = '更换地址需重新输入'; };
+        el('list').onclick = () => locked(async () => {
+            const { items, truncated } = await callImage({ ...profile(), action: 'models' });
+            el('models').replaceChildren(new Option('请选择图片模型', ''), ...items.map(item => new Option(item.id, item.id)));
+            el('models').hidden = false;
+            message('已获取 ' + items.length + ' 个模型' + (truncated ? '，列表已截断' : '') + '。请确认模型支持生图。');
+        });
+        el('models').onchange = () => { if (el('models').value) el('model').value = el('models').value; };
+        el('save').onclick = () => locked(() => saveProfile(true));
+        el('reset').onclick = () => { localStorage.removeItem(channelKey); showChannel(); message('已恢复聊天原服务。'); };
+        el('clear').onclick = () => locked(async () => {
+            await callImage({ provider: el('provider').value, action: 'clear' });
+            if (channel() === el('provider').value) localStorage.removeItem(channelKey);
+            await loadProfile();
+            showChannel();
+            message('已清除此接口的配置。');
+        });
+        el('file').onchange = () => locked(async () => {
+            const file = el('file').files[0];
+            if (!file) return;
+            useReference();
+            useReference(await pictureData(file));
+            message('参考图已就绪。');
+        });
+        el('remove').onclick = () => useReference();
+        el('cost').textContent = '本次会向所选接口发送描述和参考图，可能产生费用。结果存入 R2 图库' +
+            (original ? '并更新当前消息的图片。' : '。若该接口已启用，配置会同步更新。');
+        el('generate').onclick = () => locked(async () => {
+            const prompt = el('prompt').value.trim(), size = el('size').value;
+            if (!prompt) throw new Error('请先填写画面描述。');
+            const check = () => {
+                if (!original) return;
+                const now = E.context(card);
+                if (!card.isConnected || !now || now.busy || now.characterId !== owner.characterId ||
+                    now.storyScopeId !== owner.storyScopeId || now.message !== owner.message ||
+                    tasks.get(original.slot) !== original || retired.has(owner.characterId)) {
+                    throw new Error('当前对话或图片已变化，请从图库查看已生成的图片。');
+                }
+            };
+            check();
+            const provider = await saveProfile(false);
+            if (!dialog.isConnected || !dialog.open) return;
+            check();
+            const nonce = crypto.randomUUID();
+            const job = (async () => {
+                const response = await callImage({ provider, action: 'generate', prompt, size, reference, nonce,
+                    characterName: owner?.characterName || '自由创作' });
+                const blob = await response.blob();
+                const imageKey = decodeURIComponent(response.headers.get('x-rp-image-key') || '');
+                if (!blob.size || !imageKey) throw new Error('没有收到可用的图片。');
+                check();
+                if (original) {
+                    const previous = original.record;
+                    const record = { ...previous, imageKey, paramsSnapshot: { ...snapshot(response, provider, size, nonce), editPrompt: prompt } };
+                    const rendered = { status: 'done', imageKey, imageUrl: URL.createObjectURL(blob) };
+                    if (localStorage.getItem('rp_hub_magic_fixed_image') !== '0') {
+                        try { await save(owner.characterId, record, previous); failures.delete(original.slot); }
+                        catch (error) { failures.set(original.slot, { id: owner.characterId, record, previous, error }); rendered.storageError = true; }
+                    }
+                    if (original.objectUrl) URL.revokeObjectURL(original.objectUrl);
+                    original.objectUrl = rendered.imageUrl;
+                    original.record = record;
+                    publish(original, rendered);
+                }
+                if (dialog.isConnected) {
+                    if (outputUrl) URL.revokeObjectURL(outputUrl);
+                    outputUrl = URL.createObjectURL(blob);
+                    el('result').src = outputUrl;
+                    el('result').hidden = false;
+                    el('result').scrollIntoView({ block: 'nearest' });
+                    message('已生成并保存至图库。');
+                }
+            })();
+            writes.add(job);
+            try { await job; } finally { writes.delete(job); }
+        });
+        showChannel();
+        document.body.append(dialog);
+        dialog.showModal();
+        if (original) {
+            dialog.querySelector('h2').textContent = '图生图';
+            dialog.querySelector('details').open = true;
+            el('prompt').value = original.record.paramsSnapshot?.editPrompt || original.record.prompt;
+            const size = original.record.paramsSnapshot?.size;
+            if (['方图', '横图', '竖图'].includes(size)) el('size').value = size;
+        }
+        void locked(async () => {
+            await loadProfile();
+            if (original) {
+                const url = new URL(original.job.imageUrl, location.href);
+                if (url.origin !== location.origin || (url.protocol !== 'blob:' && url.pathname !== '/api/rp-image')) throw new Error('请手动选择参考图。');
+                const response = await fetch(url);
+                if (!response.ok) throw new Error('原图读取失败，请手动选择。');
+                useReference(await pictureData(await response.blob()));
+                el('prompt').focus();
+            }
+        });
+    }
+    window.RPH_IMAGE_OPEN = () => openStudio();
+    function snapshot(response, provider, size, nonce) {
+        return { provider, size, model: decodeURIComponent(response.headers.get('x-rp-model') || ''), option: response.headers.get('x-rp-option'), rerollNonce: nonce };
+    }
+    const cardTasks = new WeakMap();
     function hash(text) {
         let value = 2166136261;
         for (const ch of String(text || '').split('')) { value ^= ch.charCodeAt(0); value = Math.imul(value, 16777619); }
@@ -37,6 +297,18 @@
             if (!card.isConnected) { task.cards.delete(card); continue; }
             card.hidden = Boolean(job.suppressed);
             task.render(card, task, job);
+            cardTasks.set(card, task);
+            let edit = card.querySelector('[data-rp-edit]');
+            if (job.imageUrl && !edit) {
+                edit = document.createElement('button');
+                edit.type = 'button'; edit.style.cssText = 'position:absolute;top:0.65rem;left:0.65rem;bottom:auto;height:1.9rem;line-height:1;padding:0 12px;cursor:pointer;border-radius:20px;background:#132435de;color:white;font-size:13px;z-index:4'; edit.dataset.rpEdit = ''; edit.textContent = '图生图';
+                edit.addEventListener('click', event => {
+                    event.preventDefault(); event.stopPropagation();
+                    openStudio(card);
+                });
+                card.append(edit);
+            }
+            if (edit) edit.hidden = !job.imageUrl;
             let warning = card.querySelector('[data-rp-image-save-error]');
             if (job.storageError && !warning) { warning = document.createElement('small'); warning.dataset.rpImageSaveError = ''; warning.className = 'magic-image-save-warning'; card.append(warning); }
             if (warning) { if (job.storageError) warning.textContent = '固定记录未保存，请勿刷新'; else warning.remove(); }
@@ -58,22 +330,32 @@
         const prompt = (source.searchParams.get('tag') || '').trim();
         const record = { storyScopeId: input.storyScopeId || 'main', messageId: String(input.message?.id || ''), messageIndex: descriptor.messageIndex, contentHash: hash(input.message?.content || prompt), occurrenceIndex: descriptor.occurrenceIndex, prompt, promptHash: hash(prompt), paramsSnapshot: {}, imageKey: '' };
         record.key = recordKey(record);
+        task.record = record;
         const list = await records(input.characterId);
         const previous = list.find(item => recordKey(item) === record.key) || (input.fresh ? list.findLast(item => (item.storyScopeId || 'main') === record.storyScopeId && (record.messageId ? item.messageId === record.messageId : item.messageIndex === record.messageIndex) && item.occurrenceIndex === record.occurrenceIndex) : null);
         if (previous && (!input.fresh || input.autoImageGen === false)) {
             const url = previous.imageKey ? '/api/rp-image?key=' + encodeURIComponent(previous.imageKey) : restoreUrl(previous, input.characterName);
+            task.record = previous;
             return publish(task, { status: 'done', imageUrl: url });
         }
         if (input.autoImageGen === false) return publish(task, { status: 'done', suppressed: true });
-        const url = new URL('/api/rp-image', location.origin);
-        for (const name of params) if (source.searchParams.has(name)) url.searchParams.set(name, source.searchParams.get(name));
-        const token = source.searchParams.get('token') || input.imageGenKey || '';
-        if (token.toUpperCase().startsWith('YNAI-') && localStorage.getItem('rp_hub_magic_ynai_model')) url.searchParams.set('model', localStorage.getItem('rp_hub_magic_ynai_model'));
-        url.searchParams.set('character_name', input.characterName || '未命名角色');
-        if (input.fresh) url.searchParams.set('reroll_nonce', crypto.randomUUID());
-        for (const [name, value] of url.searchParams) if (name !== 'token' && name !== 'tag') record.paramsSnapshot[name === 'character_name' ? 'characterName' : name === 'reroll_nonce' ? 'rerollNonce' : name] = value;
-        url.searchParams.set('token', token);
-        const response = await fetch(url, { method: 'POST', signal: AbortSignal.timeout(300000) });
+        const provider = channel();
+        let response;
+        if (provider) {
+            const size = source.searchParams.get('size') || '竖图', nonce = input.fresh ? crypto.randomUUID() : '';
+            response = await callImage({ provider, action: 'generate', prompt, size, nonce, characterName: input.characterName });
+            record.paramsSnapshot = snapshot(response, provider, size, nonce);
+        } else {
+            const url = new URL('/api/rp-image', location.origin);
+            for (const name of params) if (source.searchParams.has(name)) url.searchParams.set(name, source.searchParams.get(name));
+            const token = source.searchParams.get('token') || input.imageGenKey || '';
+            if (token.toUpperCase().startsWith('YNAI-') && localStorage.getItem('rp_hub_magic_ynai_model')) url.searchParams.set('model', localStorage.getItem('rp_hub_magic_ynai_model'));
+            url.searchParams.set('character_name', input.characterName || '未命名角色');
+            if (input.fresh) url.searchParams.set('reroll_nonce', crypto.randomUUID());
+            for (const [name, value] of url.searchParams) if (name !== 'token' && name !== 'tag') record.paramsSnapshot[name === 'character_name' ? 'characterName' : name === 'reroll_nonce' ? 'rerollNonce' : name] = value;
+            url.searchParams.set('token', token);
+            response = await fetch(url, { method: 'POST', signal: AbortSignal.timeout(300000) });
+        }
         if (!response.ok) { const error = await response.json().catch(() => ({})); throw new Error(error.error || '生图失败：HTTP ' + response.status); }
         const blob = await response.blob();
         if (!blob.size) throw new Error('生图服务返回空图片。');
@@ -94,7 +376,7 @@
         if (!url.searchParams.has('character_name')) url.searchParams.set('character_name', characterName || '未命名角色');
         return url.href;
     }
-    E.register('image-request', input => {
+    function requestImage(input) {
         const descriptor = E.describeCard(input.card);
         const slot = JSON.stringify([input.characterId, input.storyScopeId || 'main', input.message?.id || descriptor?.messageIndex, descriptor?.occurrenceIndex]);
         const existing = tasks.get(slot);
@@ -104,7 +386,25 @@
         task.promise = run(task, input).catch(e => publish(task, { status: 'failed', error: e.message })).finally(prune);
         writes.add(task.promise); task.promise.finally(() => writes.delete(task.promise));
         return task;
-    });
+    }
+    E.register('image-request', requestImage);
+    // Custom models reroll the same scene without rewriting the message.
+    window.addEventListener('click', async event => {
+        const button = event.target.closest?.('.generated-image-reroll');
+        if (!button || !channel()) return;
+        const card = button.closest('.generated-image-card'), task = cardTasks.get(card);
+        const current = card && E.context?.(card);
+        if (!task || !current) return;
+        event.preventDefault(); event.stopImmediatePropagation();
+        if (button.disabled || current.busy || current.autoImageGen === false) return;
+        button.disabled = true;
+        try {
+            const pending = requestImage({ ...current, card, requestUrl: task.requestUrl, render: task.render, fresh: true });
+            publish(pending, pending.job);
+            await pending.promise;
+            if (task.objectUrl && pending.job.status === 'done') URL.revokeObjectURL(task.objectUrl);
+        } finally { button.disabled = false; }
+    }, true);
     E.register('character-deleted', async id => {
         retired.add(String(id));
         for (const [slot, task] of tasks) if (task.characterId === id) { if (task.objectUrl) URL.revokeObjectURL(task.objectUrl); tasks.delete(slot); failures.delete(slot); }

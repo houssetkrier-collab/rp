@@ -36,7 +36,7 @@
 
 ## Cloudflare 部署
 
-这里是可选的云端模式。单文件 Worker 自身不能执行 FFmpeg。完整部署需要一台持续运行媒体进程的电脑或服务器，可以是本机。媒体进程主动访问站点 HTTPS 接口，无需开放入站端口。
+这里是可选的云端模式。单文件 Worker 自身不能执行 FFmpeg。完整部署需要一台持续运行媒体进程的电脑或服务器，可以是本机。媒体进程主动访问站点 HTTPS 接口，无需开放入站端口。使用高分辨率 `b64_json` 生图或大体积长片转发时，建议使用 Cloudflare Workers Paid 套餐以避免免费版 10 ms CPU 上限导致请求中断。
 
 1. 完整版部署目标是 Pages 项目。沿用仓库原有的部署方式，新项目先建立同步口令 `RP_SYNC_PASSWORD` 和 R2 绑定 `RP_SYNC_R2`。已有项目选「更新」以保留绑定和环境配置。单文件入口是 `page/_worker.js`，静态目录是 `page/`。无需额外编译。
 2. 在 Cloudflare 创建 D1 数据库，在数据库控制台运行 [建表 SQL](migrations/0001_studio.sql)。在 Pages 项目的生产环境将该数据库绑定为 `STUDIO_DB`。长片与旧图库共用 `RP_SYNC_R2`，对象前缀彼此独立。

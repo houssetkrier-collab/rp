@@ -28,7 +28,19 @@ function formatBytes(bytes) {
     return value.toFixed(index === 0 ? 0 : 1) + ' ' + units[index];
 }
 const hash = async text => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', typeof text === 'string' ? encoder.encode(text) : text)), b => b.toString(16).padStart(2, '0')).join('');
-const authorized = (request, env) => !env.RP_SYNC_PASSWORD || request.headers.get('x-rp-sync-password') === env.RP_SYNC_PASSWORD;
+function equalSecret(a, b) {
+    const ab = encoder.encode(a), bb = encoder.encode(b);
+    let diff = ab.length ^ bb.length;
+    const len = Math.max(ab.length, bb.length);
+    for (let i = 0; i < len; i++) diff |= (ab[i] ?? 0) ^ (bb[i] ?? 0);
+    return diff === 0;
+}
+const authorized = (request, env) => {
+    const pass = String(env.RP_SYNC_PASSWORD || '').trim();
+    if (!pass) return true;
+    const provided = String(request.headers.get('x-rp-sync-password') || '').trim();
+    return Boolean(provided) && equalSecret(provided, pass);
+};
 const background = (ctx, promise) => ctx.waitUntil(Promise.resolve(promise).catch(() => {}));
 function state(env) {
     if (!stateByEnv.has(env)) stateByEnv.set(env, { config: null, adapter: null, models: new Map(), h3Presets: new Map(), h3Persisting: new Set(), h3ArchiveErrors: new Map(), configSaved: null, adapterSaved: null, storage: null });
@@ -449,7 +461,7 @@ function imageParts(key) {
     if (parts.length !== 2 || safeName(parts[0]) !== parts[0] || !/^[a-f0-9]{64}$/.test(parts[1])) throw failure('图片路径无效。');
     return { name: parts[0], checksum: parts[1], tomb: TOMBS + parts.join('/') + '.json', thumb: THUMBS + parts.join('/') + '.webp' };
 }
-function placeholder() { return new Response('<svg xmlns="http://www.w3.org/2000/svg" width="832" height="1216"><rect width="100%" height="100%" fill="#f1f5f9"/><text x="50%" y="50%" text-anchor="middle" fill="#64748b" font-size="36">图片已清理</text></svg>', { headers: { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' } }); }
+function placeholder() { return new Response('<svg xmlns="http://www.w3.org/2000/svg" width="832" height="1216"><rect width="100%" height="100%" fill="#f1f5f9"/><text x="50%" y="50%" text-anchor="middle" fill="#64748b" font-size="36">图片已清理</text></svg>', { headers: { 'content-type': 'image/svg+xml', 'cache-control': 'no-store', 'x-rp-image-deleted': '1' } }); }
 async function imageRead(request, bucket, key, thumb = false) {
     const parts = imageParts(key);
     if (await bucket.head(parts.tomb)) return thumb ? new Response(null, { status: 404 }) : placeholder();
@@ -2398,7 +2410,7 @@ async function fetchH3ReferenceImage(rawUrl, siteOrigin) {
     const signal = AbortSignal.timeout(20_000);
     let url = assertSafeExternalImageUrl(rawUrl);
     for (let hop = 0; hop <= 4; hop++) {
-        if (url.origin === siteOrigin) throw new H3ApiError(400, 'unsafe_host', '站内参考图请直接上传');
+        if (siteOrigin && (url.origin === siteOrigin || url.hostname.toLowerCase().replace(/\.$/, '') === new URL(siteOrigin).hostname.toLowerCase().replace(/\.$/, ''))) throw new H3ApiError(400, 'unsafe_host', '站内参考图请直接上传');
         const response = await fetch(url, { redirect: 'manual', signal }).catch(() => { throw unavailable(); });
         if (h3Redirect(response.status)) {
             await response.body?.cancel();
@@ -2606,7 +2618,17 @@ async function h3(request, env, ctx, url) {
         };
         if (method === 'GET' && path === '/__h3/studio') return RPFilmStudio.standalone();
         // The runner validates its own credential. All browser operations use RP/H3 login below.
-        if (path.startsWith('/__h3/api/studio/runner/')) return await RPFilmStudio.studio(request, studioEnv);
+        if (path.startsWith('/__h3/api/studio/runner/')) {
+            const res = await RPFilmStudio.studio(request, studioEnv);
+            if (method === 'POST' && res.ok) {
+                if (path.endsWith('/frame') || path.endsWith('/finish')) state(env).storage = null;
+                else if (path.endsWith('/tick')) {
+                    const text = await res.clone().text().catch(() => '');
+                    if (text && !text.includes('"idle":true') && !text.includes('"phase":"waiting"')) state(env).storage = null;
+                }
+            }
+            return res;
+        }
         if (method === 'GET' && path === '/__h3/api/status') {
             const authed = await h3Authorized(request, h3Pass, origin);
             const serverBase = await resolveDefaultBase().catch(() => '');
@@ -2647,8 +2669,14 @@ async function h3(request, env, ctx, url) {
             if (!h3Pass) return errorReply(403, 'proxy_auth_required', '使用服务端分镜转发需先配置站点访问口令');
             const { endpoint, apiKey = '', payload } = await readH3Json(request, 4 * 1024 * 1024);
             if (typeof endpoint !== 'string' || !endpoint.trim()) return errorReply(400, 'invalid_endpoint', '请填写分镜接口地址');
-            const parsed = assertSafeExternalImageUrl(endpoint);
-            if (parsed.href.includes('#') || parsed.origin === origin) return errorReply(400, 'invalid_endpoint', '分镜接口不能包含片段或指向本站');
+            let parsed;
+            try {
+                parsed = assertSafeExternalImageUrl(endpoint);
+                if (parsed.hash || parsed.href.includes('#')) throw new Error();
+            } catch {
+                return errorReply(400, 'invalid_endpoint', '分镜接口地址需为有效的公网 HTTPS 地址');
+            }
+            if (parsed.origin === origin || parsed.hostname.toLowerCase().replace(/\.$/, '') === new URL(origin).hostname.toLowerCase().replace(/\.$/, '')) return errorReply(400, 'invalid_endpoint', '分镜接口不能包含片段或指向本站');
             if (typeof apiKey !== 'string' || apiKey.length > 512 || /[\r\n\0]/.test(apiKey)) {
                 return errorReply(400, 'invalid_api_key', '分镜 API 密钥格式无效');
             }
@@ -2660,6 +2688,8 @@ async function h3(request, env, ctx, url) {
                 body: JSON.stringify(payload),
                 redirect: 'manual',
                 signal: AbortSignal.timeout(150_000)
+            }).catch(() => {
+                throw new H3ApiError(502, 'proxy_fetch_failed', '无法连接到目标分镜接口');
             });
             if (h3Redirect(res.status)) {
                 await res.body?.cancel();
@@ -2684,7 +2714,9 @@ async function h3(request, env, ctx, url) {
         if (path.startsWith('/__h3/api/studio/')) {
             const server = await resolveDefaultBase().catch(() => '');
             const card = cookieBase && cookieBase !== server ? cookieCard : (cookieCard || envCard);
-            return await RPFilmStudio.studio(request, studioEnv, cookieBase || server, card);
+            const res = await RPFilmStudio.studio(request, studioEnv, cookieBase || server, card);
+            if (method === 'POST' && res.ok && !path.endsWith('/models') && !path.endsWith('/image')) state(env).storage = null;
+            return res;
         }
         const defaultBaseUrl = await resolveDefaultBase();
         if ((path === '/__h3/api/config' || path === '/__h3/api/card') && (method === 'POST' || method === 'DELETE')) {
@@ -2931,7 +2963,7 @@ export default {
 };
 
 // BEGIN RP FILM STUDIO
-// Generated via scripts/import-studio.mjs from houssetkrier-collab/rph-h3-worker@8b29c3a0a4844dd38c9497ef6de7cf1cb1fa4df6
+// Generated via scripts/import-studio.mjs from houssetkrier-collab/rph-h3-worker@f21551d3b19bd1ae85d56ea0e7d4de75b756b6e6
 var RPFilmStudio = (() => {
   var __defProp = Object.defineProperty;
   var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -3518,6 +3550,12 @@ var RPFilmStudio = (() => {
     if (!text && !optional || text.length > max || text.includes("\0")) fail(label + "缺失或过长");
     return text;
   }
+  function sameSiteHost(target, origin) {
+    if (target.origin === origin) return true;
+    const host = target.hostname.toLowerCase().replace(/\.$/, "");
+    const siteHost = new URL(origin).hostname.toLowerCase().replace(/\.$/, "");
+    return Boolean(host && host === siteHost);
+  }
   function provider(value, origin, listing = false) {
     const v = obj(value);
     const kind = v.kind;
@@ -3525,17 +3563,18 @@ var RPFilmStudio = (() => {
     const raw = field(v.url, 768, "接口地址");
     if (/[?#\\]/.test(raw)) fail("地址不能包含查询参数或片段");
     const u = assertSafeExternalImageUrl(raw);
-    if (u.origin === origin || u.hostname.replace(/\.$/, "") === new URL(origin).hostname)
-      fail("第三方接口不能指向本站");
+    if (sameSiteHost(u, origin)) fail("第三方接口不能指向本站");
     let root = u.pathname.replace(/\/+$/, "").replace(/\/(?:chat\/completions|models|images\/(?:generations|edits))$/i, "");
-    if (!root && u.hostname === "ark.cn-beijing.volces.com") root = "/api/v3";
-    else if (!/\/v\d+(?:beta)?$/i.test(root) && !/\/(?:chat\/completions|models|images\/(?:generations|edits))\/?$/i.test(u.pathname))
+    if (!root && /^ark\.[a-z0-9-]+\.volces\.com$/i.test(u.hostname)) root = "/api/v3";
+    else if (!/\/(?:v\d+(?:beta)?(?:\/openai)?|openai)$/i.test(root) && !/\/(?:chat\/completions|models|images\/(?:generations|edits))\/?$/i.test(u.pathname))
       root += "/v1";
     const key = field(v.key, 1536, "API Key", true);
     if (/[^\x21-\x7e]/.test(key)) fail("API Key 格式无效");
     return { kind, url: u.origin + root, key, model: listing ? "" : field(v.model, 200, "模型 ID") };
   }
   function encode64(bytes) {
+    const native = bytes.toBase64;
+    if (typeof native === "function") return native.call(bytes);
     let s = "";
     for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192));
     return btoa(s);
@@ -3543,11 +3582,17 @@ var RPFilmStudio = (() => {
   function decode64(value, max) {
     if (value.length > Math.ceil(max / 3) * 4) fail("文件超过限制", 413);
     try {
-      const str = atob(value);
-      const out = new Uint8Array(str.length);
-      for (let i = 0; i < str.length; i++) out[i] = str.charCodeAt(i);
+      const native = Uint8Array.fromBase64;
+      const out = typeof native === "function" ? native(value) : (() => {
+        const str = atob(value);
+        const buf = new Uint8Array(str.length);
+        for (let i = 0; i < str.length; i++) buf[i] = str.charCodeAt(i);
+        return buf;
+      })();
+      if (out.length > max) fail("文件超过限制", 413);
       return out;
-    } catch {
+    } catch (e) {
+      if (e instanceof H3ApiError) throw e;
       return fail("无效的图片或编码");
     }
   }
@@ -3635,15 +3680,16 @@ var RPFilmStudio = (() => {
     const v = obj(await jsonFrom(response, MiB));
     const choice = obj(Array.isArray(v.choices) ? v.choices[0] : null);
     const reply = obj(choice.message).content;
-    if (choice.finish_reason && choice.finish_reason !== "stop") fail("模型输出未完整结束，请核对后重试", 502);
+    if (choice.finish_reason && String(choice.finish_reason).toLowerCase() !== "stop")
+      fail("模型输出未完整结束，请核对后重试", 502);
     if (typeof reply !== "string" || !reply.trim() || reply.length > limit || p.key && reply.includes(p.key))
       fail("分镜内容缺失或超长", 502);
     return reply.trim();
   }
   async function generate(p, prompt, refs, vertical, origin) {
     if (p.kind === "chat") fail("请选择图片协议");
-    if (refs.length > 4 || refs.reduce((sum, img) => sum + img.size, 0) > 8 * MiB)
-      fail("编辑最多 4 张输入图，合计不超过 8 MiB");
+    if (refs.length > 4 || refs.reduce((sum, img) => sum + img.size, 0) > 12 * MiB)
+      fail("编辑最多 4 张输入图，合计不超过 12 MiB");
     let response;
     if (p.kind === "seedream") {
       const images = [];
@@ -3673,12 +3719,12 @@ var RPFilmStudio = (() => {
     const entry = obj(Array.isArray(entries) ? entries[0] : null);
     if (typeof entry.b64_json === "string") return picture(decode64(entry.b64_json, 12 * MiB));
     if (typeof entry.url === "string") {
-      if (/^data:image\/(?:png|webp|jpeg);base64,/.test(entry.url))
+      if (/^data:image\/(?:png|webp|jpe?g);base64,/i.test(entry.url))
         return picture(decode64(entry.url.slice(entry.url.indexOf(",") + 1), 12 * MiB));
       let raw = entry.url;
       for (let i = 0; i < 4; i++) {
         const target = assertSafeExternalImageUrl(raw);
-        if (target.origin === origin) fail("拒绝回源到本站");
+        if (sameSiteHost(target, origin)) fail("拒绝回源到本站");
         const res = await fetch(target.href, { redirect: "manual", signal: AbortSignal.timeout(35e3) });
         if (res.ok) return readImage(res);
         await res.body?.cancel();
@@ -4111,15 +4157,25 @@ var RPFilmStudio = (() => {
     const stamp = (s) => new Date(Math.round(s * 1e3)).toISOString().slice(11, 23).replace(".", ",");
     let text = "", index = 0;
     for (const clip of p.clips) {
-      const cue = clip.caption.trim().match(/^(?:\[(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)s?\]\s*)?([\s\S]+)$/);
-      if (!cue) continue;
-      const lower = Number(cue[1] || 0), upper = Number(cue[2] || 6);
+      const raw = clip.caption.trim();
+      if (!raw) continue;
+      const timed = raw.match(/^\[(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)s?\](?:\s*([\s\S]*))?$/);
+      const lower = timed ? Number(timed[1]) : 0, upper = timed ? Number(timed[2]) : 6;
+      const body = timed ? timed[3] ?? "" : raw;
       if (upper > clip.seconds || upper - lower < 0.05) fail("字幕时间需在本段范围内且结束晚于开始");
-      const line = cue[3].replace(/\s+/g, " ").replace(/[<>]/g, (v) => v === "<" ? "＜" : "＞").trim();
+      const line = body.replace(/\s+/g, " ").replace(/[<>]/g, (v) => v === "<" ? "＜" : "＞").trim();
       if (line)
         text += ++index + "\n" + stamp(clip.start + lower) + " --> " + stamp(clip.start + upper) + "\n" + line + "\n\n";
     }
     return text;
+  }
+  function frameRequired(p, i) {
+    return Boolean(p.validate || i + 1 < p.clips.length && p.inspect && !p.clips[i + 1].cut);
+  }
+  function needsFrame(p, i) {
+    const take = selected(p.clips[i]);
+    if (!take || take.tail || take.skipFrame) return false;
+    return frameRequired(p, i) || i === 0;
   }
   function bindings(p, i) {
     const clip = p.clips[i], tail = i && !clip.cut && p.inspect ? selected(p.clips[i - 1])?.tail : void 0;
@@ -4146,7 +4202,7 @@ var RPFilmStudio = (() => {
       await save(c, r, p, active, wait, false, !active);
       return json({ phase, id: r.id });
     }
-    async function media(task, files, index) {
+    async function media(task, files, index, optional = false) {
       hold(p, task, task === "frame" ? "正在提取第 " + (index + 1) + " 段的接拍帧" : "正在合成 MP4");
       await save(c, r, p, true, 0, true);
       return json({
@@ -4155,6 +4211,7 @@ var RPFilmStudio = (() => {
         lease,
         files,
         index,
+        ...task === "frame" && optional ? { optional: true } : {},
         vertical: p.vertical,
         subtitles: index < 0 ? subtitles(p) : "",
         seconds: index < 0 ? p.clips.map((x) => x.seconds) : p.clips[index].seconds
@@ -4246,7 +4303,6 @@ var RPFilmStudio = (() => {
         const s = await unlock(c, r);
         const label = p.needs[0];
         const refs = p.images.length ? [await loadImage(c, r, p.images[0].key)] : [];
-        if (refs[0]?.size > 8 * MiB) fail("主参考图超过 8 MiB，请使用压缩图片");
         const key = await reserve(c, r, p, "images", -1);
         const photo = await generate(
           s.image,
@@ -4287,8 +4343,12 @@ var RPFilmStudio = (() => {
           6e3
         );
         const lines = result.split(/\r?\n/);
-        if (/^(接拍|切场)$/.test(lines[0].trim())) clip.cut = lines.shift().trim() === "切场" || clip.cut;
-        if (/^字幕[：:]/.test(lines[0])) clip.caption = lines.shift().slice(3).trim().slice(0, 300);
+        while (lines.length && !lines[0].trim()) lines.shift();
+        if (lines.length && /^(接拍|切场)$/.test(lines[0].trim()))
+          clip.cut = lines.shift().trim() === "切场" || clip.cut;
+        while (lines.length && !lines[0].trim()) lines.shift();
+        if (lines.length && /^字幕[：:]/.test(lines[0].trim()))
+          clip.caption = lines.shift().trim().slice(3).trim().slice(0, 300);
         const script = lines.join("\n").trim();
         if (!script) fail("本段没有分镜正文");
         clip.prompt = script;
@@ -4298,6 +4358,11 @@ var RPFilmStudio = (() => {
         } catch {
           clip.caption = clip.caption.replace(/^\[[^\]]*\]\s*/, "");
         }
+        const badMention = [...clip.prompt.matchAll(/@图片(\d+)/g)].some(
+          (m) => +m[1] < 1 || +m[1] > p.images.length
+        );
+        if (badMention)
+          return await done("review", "第 " + (i + 1) + " 段分镜引用了不存在的图片编号，请修改后继续", false);
         return await done("planning", "分镜 " + (i + 1) + "/" + total + " 已保存");
       }
       if (p.mode === "review" && !p.preview) {
@@ -4308,7 +4373,7 @@ var RPFilmStudio = (() => {
         const clip = p.clips[i], take = selected(clip);
         if (take) {
           if (clip.stale) return await done("review", "第 " + (i + 1) + " 段依赖旧尾帧，请选择保留或重拍", false);
-          if (!take.tail && !take.skipFrame) return await media("frame", [take.key], i);
+          if (needsFrame(p, i)) return await media("frame", [take.key], i, !frameRequired(p, i));
           if (p.validate && !take.checked && take.tail) {
             const s2 = await unlock(c, r), frames = [];
             if (i && selected(p.clips[i - 1]).tail)
@@ -4324,7 +4389,8 @@ var RPFilmStudio = (() => {
             );
             take.checked = true;
             settle(p, "done");
-            if (!p.report.startsWith("通过"))
+            const verdict = p.report.trim().split(/\r?\n/, 1)[0].replace(/[*「」【】[\]`\s]/g, "");
+            if (!verdict.startsWith("通过"))
               return await done("review", "视觉检查建议复核第 " + (i + 1) + " 段", false);
             return await done("checked", "已复核第 " + (i + 1) + " 段");
           }
@@ -4532,8 +4598,18 @@ var RPFilmStudio = (() => {
       return json({ ok: true });
     }
     if (p.phase === "frame" && op === "frame" && request.body) {
-      const index = p.clips.findIndex((x) => selected(x) && !selected(x).tail && !selected(x).skipFrame);
+      const index = p.clips.findIndex((_, i) => needsFrame(p, i));
       if (index < 0) fail("没有待提帧的片段");
+      if (request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json")) {
+        const b = await readBody(request);
+        if (b.skipped === true && !frameRequired(p, index)) {
+          selected(p.clips[index]).skipFrame = true;
+          hold(p, "queued", "第 " + (index + 1) + " 段无需接拍图，已跳过暗场封面");
+          await save(c, r, p, true);
+          return json({ ok: true });
+        }
+        fail("必须提供有效的接拍图");
+      }
       const data = await collectBlob(
         readChunks(request.body),
         3 * MiB,
@@ -4558,10 +4634,17 @@ var RPFilmStudio = (() => {
       return json({ ok: true });
     }
     if (op === "part" && request.body) {
-      const number = Number(key), length = Number(request.headers.get("Content-Length"));
-      if (!Number.isInteger(number) || number < 1 || number > 256 || !length || length > 8 * MiB)
-        fail("分片超出上限");
-      const part = await upload.uploadPart(number, request.body);
+      const number = Number(key);
+      if (!Number.isInteger(number) || number < 1 || number > 256) fail("分片超出上限");
+      const declared = Number(request.headers.get("Content-Length"));
+      if (declared > 8 * MiB) fail("分片超出上限", 413);
+      const data = await collectBlob(
+        readChunks(request.body),
+        8 * MiB,
+        () => new H3ApiError(413, "part_too_large", "分片超出上限")
+      );
+      if (!data.size) fail("分片为空");
+      const part = await upload.uploadPart(number, await data.arrayBuffer());
       return json(part);
     }
     if (op === "finish") {

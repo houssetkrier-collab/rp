@@ -65,6 +65,7 @@
         if (!card.isConnected) { task.cards.delete(card); return; }
         card.dataset.imageJobState = job.status;
         card.classList.toggle('is-generating', job.status === 'running');
+        if (typeof task.retry === 'function') retryActions.set(card, task.retry);
         const button = card.querySelector(ANCHORS.reroll); if (button) button.disabled = job.status === 'running';
         const label = card.querySelector(ANCHORS.label); if (label) label.textContent = job.error || (job.status === 'done' ? '' : '生成中');
         const retry = card.querySelector('.magic-image-retry-btn');
@@ -296,7 +297,9 @@
         if (!grid.querySelector('.magic-picture-settings') && window.RPH_IMAGE_OPEN) {
             const button = document.createElement('button');
             button.type = 'button';
-            button.className = 'app-navigation-item magic-picture-settings';
+            button.className = 'app-navigation-item magic-image-nav magic-picture-settings';
+            button.title = '生图设置';
+            button.setAttribute('aria-label', '生图设置');
             button.innerHTML = '<span class="app-navigation-icon magic-image-nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-width="1.8" d="M4 7h6m4 0h6M4 17h2m4 0h10"/><circle cx="12" cy="7" r="2" stroke-width="1.8"/><circle cx="8" cy="17" r="2" stroke-width="1.8"/></svg></span><span>生图设置</span>';
             button.addEventListener('click', () => {
                 try { state?.closeNavigation?.(); } catch { /* navigation is optional */ }

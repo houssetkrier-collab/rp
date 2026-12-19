@@ -15,11 +15,13 @@
         const name = localStorage.getItem(channelKey);
         return Object.hasOwn(channels, name) ? name : '';
     }
-    async function callImage(input) {
+    async function callImage(input, extraSignal) {
         const password = localStorage.getItem(RPCore.KEYS.password);
         if (!password) throw new Error('请先在云同步中填写站点口令，再打开生图设置。');
+        const timeout = AbortSignal.timeout(input.action === 'generate' ? 300000 : 15000);
+        const signal = extraSignal && typeof AbortSignal.any === 'function' ? AbortSignal.any([timeout, extraSignal]) : (extraSignal || timeout);
         const response = await fetch('/api/rp-image/custom', {
-            method: 'POST', signal: AbortSignal.timeout(input.action === 'generate' ? 300000 : 15000),
+            method: 'POST', signal,
             headers: { 'content-type': 'application/json', 'x-rp-sync-password': password },
             body: JSON.stringify(input)
         });
@@ -30,14 +32,45 @@
         return input.action === 'generate' ? response : response.json();
     }
     // Credentials are never copied into RP records, local storage or the model dropdown.
-    async function pictureData(blob) {
-        if (!blob?.size || blob.size > 6 * 1024 ** 2 || !/^image\/(png|jpeg|webp)$/.test(blob.type)) {
-            throw new Error('请选择 6 MiB 以内的 PNG、JPEG 或 WebP 图片。');
-        }
+    async function blobToDataUrl(blob) {
         const bytes = new Uint8Array(await blob.arrayBuffer());
         let binary = '';
         for (let i = 0; i < bytes.length; i += 16384) binary += String.fromCharCode(...bytes.subarray(i, i + 16384));
         return 'data:' + blob.type + ';base64,' + btoa(binary);
+    }
+    async function compressPicture(blob, maxBytes) {
+        const url = URL.createObjectURL(blob);
+        try {
+            const img = document.createElement('img');
+            img.src = url;
+            await img.decode();
+            for (const [maxEdge, quality] of [[2048, 0.92], [1536, 0.86], [1280, 0.8]]) {
+                const ratio = Math.min(1, maxEdge / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.max(1, Math.round(img.naturalWidth * ratio));
+                canvas.height = Math.max(1, Math.round(img.naturalHeight * ratio));
+                const ctx = canvas.getContext('2d');
+                if (!ctx) break;
+                ctx.fillStyle = 'white';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                const dataUrl = canvas.toDataURL('image/jpeg', quality);
+                const estBytes = Math.ceil((dataUrl.length - dataUrl.indexOf(',') - 1) * 3 / 4);
+                if (dataUrl.startsWith('data:image/jpeg;base64,') && estBytes <= maxBytes) return dataUrl;
+            }
+        } catch { /* fall through to size error */ }
+        finally { URL.revokeObjectURL(url); }
+        return '';
+    }
+    async function pictureData(blob) {
+        const maxBytes = 6 * 1024 ** 2;
+        if (!blob?.size || !/^image\/(png|jpeg|webp)$/.test(blob.type)) {
+            throw new Error('请选择 PNG、JPEG 或 WebP 图片。');
+        }
+        if (blob.size <= maxBytes) return blobToDataUrl(blob);
+        const compressed = await compressPicture(blob, maxBytes);
+        if (compressed) return compressed;
+        throw new Error('请选择 6 MiB 以内的 PNG、JPEG 或 WebP 图片。');
     }
     function openStudio(card) {
         const original = card && cardTasks.get(card);
@@ -51,7 +84,7 @@
           <style>
             .rp-pictures{--ink:#182839;--soft:#536475;--line:#d4dfe7;--accent:#12645b;--paper:#fff;--slab:#f1f6f7;
               width:min(520px,calc(100vw - 24px));background:var(--paper);color:var(--ink);border:1px solid var(--line);
-              padding:0;border-radius:20px;max-height:90dvh;margin:auto;box-shadow:0 24px 88px #081a3040;font:14px/1.55 system-ui,sans-serif;overscroll-behavior:contain}
+              padding:0;border-radius:20px;max-height:90dvh;overflow:auto;margin:auto;box-shadow:0 24px 88px #081a3040;font:14px/1.55 system-ui,sans-serif;overscroll-behavior:contain}
             .rp-pictures::backdrop{background:#0a192d85}
             .rp-pictures *{box-sizing:border-box;min-width:0}
             .rp-pictures header,.rp-pictures .rp-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -107,7 +140,7 @@
           </section>`;
         const el = key => dialog.querySelector('[data-act="' + key + '"]');
         const form = dialog.querySelector('fieldset');
-        let reference, outputUrl;
+        let reference, outputUrl, activeAbort = null;
         const message = (text, error = false) => { el('notice').textContent = text; el('notice').dataset.error = String(error); };
         function showChannel() {
             el('current').textContent = '当前聊天生图 · ' + (channels[channel()]?.label || '原服务');
@@ -155,6 +188,8 @@
         }
         el('close').onclick = () => dialog.close();
         dialog.addEventListener('close', () => {
+            activeAbort?.abort();
+            activeAbort = null;
             if (outputUrl) URL.revokeObjectURL(outputUrl);
             useReference();
             el('key').value = '';
@@ -206,9 +241,11 @@
             if (!dialog.isConnected || !dialog.open) return;
             check();
             const nonce = crypto.randomUUID();
+            const controller = new AbortController();
+            activeAbort = controller;
             const job = (async () => {
                 const response = await callImage({ provider, action: 'generate', prompt, size, reference, nonce,
-                    characterName: owner?.characterName || '自由创作' });
+                    characterName: owner?.characterName || '自由创作' }, controller.signal);
                 const blob = await response.blob();
                 const imageKey = decodeURIComponent(response.headers.get('x-rp-image-key') || '');
                 if (!blob.size || !imageKey) throw new Error('没有收到可用的图片。');
@@ -221,8 +258,11 @@
                         try { await save(owner.characterId, record, previous); failures.delete(original.slot); }
                         catch (error) { failures.set(original.slot, { id: owner.characterId, record, previous, error }); rendered.storageError = true; }
                     }
-                    if (original.objectUrl) URL.revokeObjectURL(original.objectUrl);
+                    try { check(); }
+                    catch (e) { URL.revokeObjectURL(rendered.imageUrl); throw e; }
+                    revokeCardUrl(card, original.objectUrl);
                     original.objectUrl = rendered.imageUrl;
+                    cardUrls.set(card, rendered.imageUrl);
                     original.record = record;
                     publish(original, rendered);
                 }
@@ -236,7 +276,9 @@
                 }
             })();
             writes.add(job);
-            try { await job; } finally { writes.delete(job); }
+            try { await job; }
+            catch (e) { if (controller.signal.aborted) return; throw e; }
+            finally { if (activeAbort === controller) activeAbort = null; writes.delete(job); }
         });
         showChannel();
         document.body.append(dialog);
@@ -265,6 +307,12 @@
         return { provider, size, model: decodeURIComponent(response.headers.get('x-rp-model') || ''), option: response.headers.get('x-rp-option'), rerollNonce: nonce };
     }
     const cardTasks = new WeakMap();
+    const cardUrls = new WeakMap();
+    function revokeCardUrl(card, extraUrl = '') {
+        const tracked = cardUrls.get(card);
+        if (tracked) { URL.revokeObjectURL(tracked); cardUrls.delete(card); }
+        if (extraUrl && extraUrl !== tracked) URL.revokeObjectURL(extraUrl);
+    }
     function hash(text) {
         let value = 2166136261;
         for (const ch of String(text || '').split('')) { value ^= ch.charCodeAt(0); value = Math.imul(value, 16777619); }
@@ -308,7 +356,7 @@
                 });
                 card.append(edit);
             }
-            if (edit) edit.hidden = !job.imageUrl;
+            if (edit) edit.hidden = !job.imageUrl || Boolean(job.deleted);
             let warning = card.querySelector('[data-rp-image-save-error]');
             if (job.storageError && !warning) { warning = document.createElement('small'); warning.dataset.rpImageSaveError = ''; warning.className = 'magic-image-save-warning'; card.append(warning); }
             if (warning) { if (job.storageError) warning.textContent = '固定记录未保存，请勿刷新'; else warning.remove(); }
@@ -360,10 +408,12 @@
         const blob = await response.blob();
         if (!blob.size) throw new Error('生图服务返回空图片。');
         if (retired.has(input.characterId) || tasks.get(task.slot) !== task) return { status: 'done', suppressed: true };
+        const deleted = response.headers.get('x-rp-image-deleted') === '1' || blob.type === 'image/svg+xml';
         record.imageKey = decodeURIComponent(response.headers.get('x-rp-image-key') || '');
         task.objectUrl = URL.createObjectURL(blob);
-        const job = { status: 'done', imageUrl: task.objectUrl, imageKey: record.imageKey };
-        if (localStorage.getItem('rp_hub_magic_fixed_image') !== '0') {
+        for (const c of task.cards) { revokeCardUrl(c); cardUrls.set(c, task.objectUrl); }
+        const job = { status: 'done', imageUrl: task.objectUrl, imageKey: record.imageKey, ...(deleted ? { deleted: true } : {}) };
+        if (!deleted && localStorage.getItem('rp_hub_magic_fixed_image') !== '0') {
             try { await save(input.characterId, record, previous); failures.delete(task.slot); }
             catch (e) { failures.set(task.slot, { id: input.characterId, record, previous, error: e }); job.storageError = true; }
         }
@@ -381,7 +431,7 @@
         const slot = JSON.stringify([input.characterId, input.storyScopeId || 'main', input.message?.id || descriptor?.messageIndex, descriptor?.occurrenceIndex]);
         const existing = tasks.get(slot);
         if (!input.fresh && existing && existing.requestUrl === input.requestUrl && existing.job.status !== 'failed' && (!existing.job.suppressed || input.autoImageGen === false)) { existing.cards.add(input.card); existing.render = input.render; queueMicrotask(() => publish(existing, existing.job)); return existing; }
-        const task = { slot, characterId: input.characterId, requestUrl: input.requestUrl, cards: new Set([input.card]), render: input.render, job: { status: 'running' }, objectUrl: '', promise: null };
+        const task = { slot, characterId: input.characterId, requestUrl: input.requestUrl, cards: new Set([input.card]), render: input.render, retry: input.retry, job: { status: 'running' }, objectUrl: '', promise: null };
         tasks.set(slot, task);
         task.promise = run(task, input).catch(e => publish(task, { status: 'failed', error: e.message })).finally(prune);
         writes.add(task.promise); task.promise.finally(() => writes.delete(task.promise));
@@ -389,6 +439,17 @@
     }
     E.register('image-request', requestImage);
     // Custom models reroll the same scene without rewriting the message.
+    async function runCustomReroll(card, button, requestUrl, render) {
+        const current = card && E.context?.(card);
+        if (!current || current.busy || current.autoImageGen === false) return;
+        if (button) button.disabled = true;
+        try {
+            const retry = () => { if (channel()) void runCustomReroll(card, card.querySelector('.generated-image-reroll'), requestUrl, render); };
+            const pending = requestImage({ ...current, card, requestUrl, render, fresh: true, retry });
+            publish(pending, pending.job);
+            await pending.promise;
+        } finally { if (button) button.disabled = false; }
+    }
     window.addEventListener('click', async event => {
         const button = event.target.closest?.('.generated-image-reroll');
         if (!button || !channel()) return;
@@ -397,13 +458,7 @@
         if (!task || !current) return;
         event.preventDefault(); event.stopImmediatePropagation();
         if (button.disabled || current.busy || current.autoImageGen === false) return;
-        button.disabled = true;
-        try {
-            const pending = requestImage({ ...current, card, requestUrl: task.requestUrl, render: task.render, fresh: true });
-            publish(pending, pending.job);
-            await pending.promise;
-            if (task.objectUrl && pending.job.status === 'done') URL.revokeObjectURL(task.objectUrl);
-        } finally { button.disabled = false; }
+        await runCustomReroll(card, button, task.requestUrl, task.render);
     }, true);
     E.register('character-deleted', async id => {
         retired.add(String(id));

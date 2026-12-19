@@ -26,6 +26,7 @@ document.addEventListener("DOMContentLoaded", () => {
 });
 </script></body></html>`;
 const calls = [];
+let failNextGen = false;
 const mf = new Miniflare(convertV4MiniflareOptions({
   host: "127.0.0.1", port: 0, cf: false, modules: true, scriptPath: "page/_worker.js",
   compatibilityDate: "2026-11-28", serviceBindings: { ASSETS: assets },
@@ -40,6 +41,10 @@ const mf = new Miniflare(convertV4MiniflareOptions({
     assert.equal(request.headers.get("authorization"), "Bearer fake-test-value");
     calls.push(pathname);
     if (pathname.endsWith("/models")) return Reply.json({ data: [{ id: "model-v1" }, { id: "model-v1" }] });
+    if (failNextGen) {
+      failNextGen = false;
+      return new Reply("upstream busy", { status: 503 });
+    }
     if (pathname.endsWith("/edits")) {
       const body = await request.formData();
       assert.equal(body.get("prompt"), "change the light");
@@ -89,7 +94,9 @@ try {
   assert.equal((await secure({ action: "clear" }, { Cookie })).headers.get("Set-Cookie").includes("Max-Age=0"), true);
   assert.deepEqual(calls, []);
   await page.goto(base);
-  await page.locator(".magic-picture-settings").click();
+  const settingsNav = page.locator(".magic-picture-settings");
+  assert.equal(await settingsNav.evaluate(el => el.classList.contains("magic-image-nav") && el.getAttribute("aria-label") === "生图设置"), true);
+  await settingsNav.click();
   await ready();
   await mkdir(".wrangler/studio-ui", { recursive: true });
   await page.screenshot({ path: ".wrangler/studio-ui/chat-config.png" });
@@ -107,7 +114,14 @@ try {
   await ui("generate").click();
   await ui("result").waitFor();
   await ui("close").click();
+  // Failed custom reroll followed by clicking retry must re-issue a fresh generation instead of rolling back.
+  failNextGen = true;
   await chat.locator(".generated-image-reroll").click();
+  await chat.locator(".magic-image-retry-btn").waitFor();
+  const beforeRetryCalls = calls.length;
+  await chat.locator(".magic-image-retry-btn").click();
+  await page.locator('.generated-image-card[data-image-job-state="done"]').waitFor();
+  assert.equal(calls.length, beforeRetryCalls + 1);
   await chat.locator("[data-rp-edit]").click();
   await ui("preview").waitFor();
   await ui("provider").selectOption("seedream");
@@ -120,13 +134,13 @@ try {
   assert.equal(await page.locator(".rp-pictures").evaluate(d => d.scrollWidth <= d.clientWidth + 1), true);
   await ui("close").click();
   assert.deepEqual(calls, ["/v1/models", "/v1/images/generations", "/v1/images/edits",
-    "/v1/images/generations", "/api/v3/models", "/api/v3/images/generations"]);
+    "/v1/images/generations", "/v1/images/generations", "/api/v3/models", "/api/v3/images/generations"]);
   await page.reload();
   await page.locator("#add").click();
   await chat.locator("[data-rp-edit]").waitFor();
   await chat.locator('img[src*="rp-image"]').waitFor({ state: "attached" });
   assert.match(await chat.locator("img").getAttribute("src"), /rp-image\?key=/);
-  assert.equal(calls.length, 6);
+  assert.equal(calls.length, 7);
   assert.ok(!(await page.evaluate(() => JSON.stringify(globalThis.localStorage))).includes("fake-test-value"));
   assert.ok((await page.context().cookies(base + "/api/rp-image/custom")).some(c => c.httpOnly && c.name === "rp_img_gpt"));
   await page.locator(".magic-h3-nav").click();

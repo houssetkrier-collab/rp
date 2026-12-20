@@ -6356,6 +6356,7 @@
     if (!source) return null;
     try {
       const url = new URL(source, location.href);
+      if (url.protocol === "data:" && /^data:image\/svg\+xml\b/i.test(url.href)) return null;
       return url.protocol === "data:" || url.protocol === "blob:" || url.protocol === "https:" || url.origin === location.origin
         ? { url: url.href, role, label: role }
         : null;

@@ -4112,3 +4112,14 @@ test("H3 official protocols (six/base/cn), intimacy tiers, refusal guard, offici
     $("#undo-compile").click();
   }
 });
+
+test("ignores RP-Hub 2.0.7 SVG defaultAvatar placeholder on message click", async (t) => {
+  const defaultSvgAvatar = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIj48cmVjdCB3aWR0aD0iMTAwIiBoZWlnaHQ9IjEwMCIgZmlsbD0iI2U1ZTdlYiIvPjwvc3ZnPg==";
+  const { ui, clickMessage } = await openAddon(t, {
+    html: '<div id="m0" data-chat-index="0"><div class="centered-message-shell"><img class="msg-avatar" src="' + defaultSvgAvatar + '"><div class="msg-bubble-glass"><div class="markdown-body">雨落在窗台。</div></div><div class="message-action-bar"></div></div></div>',
+    fetchChat: async () => chatReply("ok")
+  });
+  clickMessage("#m0");
+  await settleAddon();
+  assert.equal(ui.querySelectorAll("#refs .ref-card").length, 0, "SVG placeholder avatar must not be attached as reference image");
+});

@@ -29,6 +29,10 @@ add('存储全局 RPHubStorage', 'RPHubStorage', ['assets/js/data-services.js'])
 for (const marker of saveMarkers) add('保存标记 ' + marker, marker, ['assets/js/app.js']);
 add('存储读 getStoredValue', 'getStoredValue', ['assets/js/data-services.js']);
 add('存储写 setStoredValue', 'setStoredValue', ['assets/js/data-services.js']);
+add('批量存储写 setStoredValues', 'setStoredValues', ['assets/js/data-services.js']);
+add('分页增量写 prepareListSave', 'prepareListSave', ['assets/js/data-services.js']);
+add('用量记录写 saveUsageRecord', 'saveUsageRecord', ['assets/js/data-services.js']);
+add('停写保护 pauseWrites', 'pauseWrites', ['assets/js/data-services.js']);
 add('作用域写 setScopedStoredValue', 'setScopedStoredValue', ['assets/js/data-services.js']);
 add('作用域删 deleteScopedStoredValue', 'deleteScopedStoredValue', ['assets/js/data-services.js']);
 add('存储导出为冻结对象（wrap 兼容前提）', 'window.RPHubStorage = Object.freeze', ['assets/js/data-services.js']);
@@ -42,7 +46,7 @@ add('卡片工具 RPHubCardUtils', 'RPHubCardUtils', ['assets/js/core-utils.js']
 add('重掷正则 getImageTagRegex', 'getImageTagRegex', ['assets/js/core-utils.js']);
 add('未保护匹配 findUnprotectedMatches', 'findUnprotectedMatches', ['assets/js/core-utils.js']);
 add('生图令牌 image###', 'image###', ['assets/js/app.js']);
-add('图片卡属性 data-image-request', 'data-image-request', ['assets/js/app.js']);
+add('图片卡属性 data-image-tag', 'data-image-tag', ['assets/js/app.js']);
 add('工具全局挂载 window.RPHubUtils', 'window.RPHubUtils', ['assets/js/core-utils.js']);
 add('卡片工具挂载 window.RPHubCardUtils', 'window.RPHubCardUtils', ['assets/js/core-utils.js']);
 // Vue 状态名（context() 的取数路径）。

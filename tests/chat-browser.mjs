@@ -22,7 +22,7 @@ document.addEventListener("DOMContentLoaded", () => {
     Vue.onMounted(async()=>{});
     return {chatContainer,chatHistory, state:Vue.ref(false), currentStoryBranch:Vue.ref({id:"main"}),
       currentCharacter:Vue.ref({uuid:"a",name:"Alice"}),settings:Vue.ref({}), worldInfo:Vue.ref([])};
-  },template:'<div><button id="add" @click="state=true">显示聊天</button><div v-if="state" ref="chatContainer"><div data-chat-index="0"><div class="generated-image-card" style="position:relative;height:200px" data-image-request="/api/rp-image?tag=rain%2C%20night"><img><span class="generated-image-progress-label"></span><button class="generated-image-reroll">重绘</button></div></div></div></div>'}).mount("#app");
+  },template:'<div><button id="add" @click="state=true">显示聊天</button><div v-if="state" ref="chatContainer"><div data-chat-index="0"><div class="generated-image-card" style="position:relative;height:200px" data-image-tag="rain, night"><img><span class="generated-image-progress-label"></span><button class="generated-image-reroll">重绘</button></div></div></div></div>'}).mount("#app");
 });
 </script></body></html>`;
 const calls = [];

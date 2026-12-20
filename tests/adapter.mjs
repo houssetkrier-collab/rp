@@ -9,7 +9,17 @@ w.eval(await readFile(new URL('../page/adapter/rp-hub-v2.js', import.meta.url), 
 w.eval(await readFile(require.resolve('vue/dist/vue.global.prod.js'), 'utf8'));
 await Promise.resolve();
 const saved = [];
-w.RPHubStorage = { setStoredValue: async (key, value) => saved.push([key, value]) };
+let failListSave = false;
+w.RPHubStorage = {
+    setStoredValue: async (key, value) => saved.push([key, value]),
+    setStoredValues: async values => { for (const [k, v] of Object.entries(values)) saved.push(['batch:' + k, v]); },
+    prepareListSave: (name, id, items) => async () => {
+        if (failListSave) throw new Error('quota exceeded');
+        saved.push(['list:' + name + ':' + id, items]);
+    },
+    saveUsageRecord: async record => saved.push(['usage', record]),
+    pauseWrites: () => {}
+};
 const isConversationBusy = w.isConversationBusy = w.Vue.ref(false);
 const chatHistory = w.chatHistory = w.Vue.ref([{ content: 'image###night, blue sky###' }]);
 const currentStoryBranch = w.currentStoryBranch = w.Vue.ref({ id: 'main' });
@@ -25,22 +35,26 @@ w.RPHubExternal.register('image-request', input => {
     return task = next;
 });
 w.RPHubUtils = { getImageTagRegex: () => /image###([^#]+)###/g };
-w.RPHubCardUtils = { findUnprotectedMatches: (text, re) => [...text.matchAll(re)] };
+w.RPHubCardUtils = {
+    findUnprotectedMatches: (text, re) => [...text.matchAll(re)],
+    getImageStyleArtists: style => style === 'vertical' ? 'artist-a' : ''
+};
 w.eval(`
 const signal = Vue.ref(0);
 Vue.createApp({ setup() {
-    const settings = Vue.ref({ stream: true, temperature: 0.8 });
+    const settings = Vue.ref({ stream: true, temperature: 0.8, imageGenKey: 'YNAI-demo', imageModel: 'nai-diffusion-4-5-full', imageStyle: 'vertical', imageSize: '竖图' });
     const currentCharacter = Vue.ref({ uuid: 'test', name: 'test' });
+    const currentCharacterAvatar = Vue.ref('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=');
     const user = Vue.ref({ name: 'Visitor' });
     const chatContainer = Vue.ref(null);
     Vue.watch(chatContainer, () => {});
     Vue.watch(signal, () => { const _memorySettingsSaveTimer = setTimeout(() => RPHubStorage.setStoredValue('memory', signal.value), 60000); });
     Vue.watch(signal, () => { const debouncedCharacterSave = setTimeout(() => RPHubStorage.setStoredValue('character', signal.value), 60000); });
-    Vue.watch(signal, () => { const debouncedSave = setTimeout(() => RPHubStorage.setStoredValue('settings', signal.value), 60000); });
-    Vue.watch(signal, () => { const scheduleChatHistorySave = setTimeout(() => RPHubStorage.setStoredValue('chat', signal.value), 60000); });
+    Vue.watch(signal, () => { const debouncedSave = setTimeout(() => RPHubStorage.setStoredValues({ settings: signal.value }), 60000); });
+    Vue.watch(signal, () => { const scheduleChatHistorySave = setTimeout(() => { const write = RPHubStorage.prepareListSave('chat', 'main', signal.value); Promise.resolve().then(() => write()); }, 60000); });
     Vue.onMounted(async () => {});
-    return { settings, currentCharacter, currentStoryBranch, user, chatHistory, worldInfo, presets, chatContainer, isConversationBusy };
-}, template: '<div ref="chatContainer"><div data-chat-index="0"><div class="generated-image-card" data-image-request="/api/rp-image?tag=night%2C%20blue%20sky&amp;steps=28"><img><span class="generated-image-progress-label"></span><button type="button" class="generated-image-reroll">重绘</button></div></div></div>' }).mount('#app');
+    return { settings, currentCharacter, currentCharacterAvatar, currentStoryBranch, user, chatHistory, worldInfo, presets, chatContainer, isConversationBusy };
+}, template: '<div ref="chatContainer"><div data-chat-index="0"><div class="generated-image-card" data-image-tag="night, blue sky"><img><span class="generated-image-progress-label"></span><button type="button" class="generated-image-reroll">重绘</button></div></div></div>' }).mount('#app');
 signal.value = 1;
 `);
 await w.Vue.nextTick(); await Promise.resolve();
@@ -50,6 +64,27 @@ const result = await w.RPHubExternal.flush();
 assert.equal(result.ok, true, result.reason);
 assert.equal(saved.length, 4);
 assert.ok(saved.every(([, value]) => value === 1));
+assert.ok(saved.some(([key]) => key === 'batch:settings'));
+assert.ok(saved.some(([key]) => key === 'list:chat:main'));
+// prepareListSave 写入失败必须阻断 flush；重存成功后恢复。
+failListSave = true;
+await w.RPHubStorage.prepareListSave('chat', 'main', 2)().catch(() => {});
+assert.equal((await w.RPHubExternal.flush()).ok, false);
+failListSave = false;
+await w.RPHubStorage.prepareListSave('chat', 'main', 2)();
+assert.equal((await w.RPHubExternal.flush()).ok, true);
+// saveUsageRecord 纳入写追踪。
+await w.RPHubStorage.saveUsageRecord({ id: 'u1', tokens: 10 });
+assert.ok(saved.some(([key, value]) => key === 'usage' && value.id === 'u1'));
+
+const builtUrl = new URL(w.RPHubExternal.imageRequestUrl('night, blue sky'));
+assert.equal(builtUrl.pathname, '/api/rp-image');
+assert.equal(builtUrl.searchParams.get('tag'), 'night, blue sky');
+assert.equal(builtUrl.searchParams.get('model'), 'nai-diffusion-4-5-full');
+assert.equal(builtUrl.searchParams.get('artist'), 'artist-a');
+assert.equal(builtUrl.searchParams.get('size'), '竖图');
+assert.equal(builtUrl.searchParams.get('token'), 'YNAI-demo');
+assert.ok(builtUrl.searchParams.get('negative').includes('{{missing arms}},{missing fingers}},{{missing legs}}'));
 
 const card = w.document.querySelector('.generated-image-card');
 assert.equal((await task.promise).status, 'failed');
@@ -89,6 +124,7 @@ await Promise.resolve();
 assert.equal(w.RPHubExternal.context(card).message.content, 'image###blue sky, night###', 'successful reroll retry commits shuffled tags to message');
 assert.equal(card.querySelector('.magic-image-retry-btn'), null);
 const h3 = w.RPHubExternal.h3Context;
+assert.equal(h3.character().avatar, '', 'RP-Hub 2.0.7 SVG defaultAvatar must not leak into H3 character avatar');
 worldInfo.value = [
     { comment: ' <b>Harbor</b> ', content: '<p>Fog</p>\n  rolls in.' },
     { enabled: false, content: 'Hidden' },
@@ -164,5 +200,9 @@ chatHistory.value = [];
 const empty = h3.history();
 assert.equal(empty.branchId, 'alternate');
 assert.equal(empty.messages.length, 0);
+// pauseWrites 触发后 flush 必须拒绝上传，防止读档失败后的空白状态覆盖云端。
+w.RPHubStorage.pauseWrites();
+assert.equal(w.RPHubExternal.status().writesPaused, true);
+assert.equal((await w.RPHubExternal.flush()).ok, false);
 w.close();
 console.log('adapter: real Vue UMD initialization, watcher hooks, timer drain, exact retry and H3 context passed');

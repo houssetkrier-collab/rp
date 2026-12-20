@@ -3,16 +3,17 @@
     'use strict';
     if (window.RPHubExternal) return;
     const ANCHORS = {
-        version: 'author-2026-11', root: '#app', storage: 'RPHubStorage',
+        version: 'author-2026-12', root: '#app', storage: 'RPHubStorage',
         save: ['_memorySettingsSaveTimer', 'debouncedCharacterSave', 'debouncedSave', 'scheduleChatHistorySave'],
-        card: '.generated-image-card[data-image-request]', row: '[data-chat-index]', reroll: '.generated-image-reroll', label: '.generated-image-progress-label',
+        card: '.generated-image-card[data-image-tag]', row: '[data-chat-index]', reroll: '.generated-image-reroll', label: '.generated-image-progress-label',
         user: '.app-navigation-user', nav: '.app-navigation-grid', settings: '沉浸模式', model: '生图版本', input: 'textarea.chat-input-scrollbar', chat: '.chat-view-root > .flex-1.overflow-y-auto',
         msgBar: '.message-action-bar', msgShell: '.centered-message-shell', msgBubble: '.msg-bubble-glass', msgBody: '.markdown-body', msgThinking: '.native-thinking-wrapper', msgAvatar: '.msg-avatar'
     };
+    const IMAGE_NEGATIVE = '{{{{bad anatomy}}}},{bad feet},bad hands,{{{bad proportions}}},{blurry},cloned face,cropped,{{{deformed}}},{{{disfigured}}},error,{{{extra arms}}},{extra digit},{{{extra legs}}},extra limbs,{{extra limbs}},{fewer digits},{{{fused fingers}}},gross proportions,ink eyes,ink hair,jpeg artifacts,{{{{long neck}}}},low quality,{malformed limbs},{{missing arms}},{missing fingers}},{{missing legs}},{{{more than 2 nipples}}},mutated hands,{{{mutation}}},normal quality,owres,{{poorly drawn face}},{{poorly drawn hands}},reen eyes,signature,text,{{too many fingers}},{{{ugly}}},username,uta,watermark,worst quality,{{{more than 2 legs}}},awkward hand sign,weird hand gesture,contorted hand,unnatural finger pose,deformed hand gesture,{shaka},{hang loose},{{rock on}},{shaka sign}';
     let Vue;
     const hooks = new Map(), timers = new Map(), writes = new Set(), errors = new Map(), markers = new Set();
     const nativeTimer = window.setTimeout.bind(window), nativeClear = window.clearTimeout.bind(window);
-    let setup = false, scope = false, state, storage, mounted = false, pendingMounts = 0, startupError, revision = 0, chatSave, preferences;
+    let setup = false, scope = false, state, storage, mounted = false, pendingMounts = 0, startupError, writesPaused = false, revision = 0, chatSave, preferences;
     const unref = value => Vue?.unref(value);
     const get = name => unref(state?.[name]);
     function scoped(fn) { const before = scope; scope = true; try { return fn(); } finally { scope = before; } }
@@ -23,10 +24,11 @@
         id = nativeTimer(run, ms); timers.set(id, run); revision++; return id;
     };
     window.clearTimeout = function (id) { timers.delete(id); return nativeClear(id); };
-    function track(key, work) {
+    function track(keys, work) {
+        const list = Array.isArray(keys) ? (keys.length ? keys : ['batch']) : [keys];
         revision++;
         const p = Promise.resolve().then(work); writes.add(p);
-        p.then(() => errors.delete(key), e => errors.set(key, e)).finally(() => { writes.delete(p); revision++; });
+        p.then(() => { for (const k of list) errors.delete(k); }, e => { for (const k of list) errors.set(k, e); }).finally(() => { writes.delete(p); revision++; });
         return p;
     }
     function wrap(original) {
@@ -38,6 +40,14 @@
             return value;
         };
         if (original.setStoredValue) next.setStoredValue = (name, value, options) => track(name, () => original.setStoredValue(name, value, options));
+        if (original.setStoredValues) next.setStoredValues = values => track(Object.keys(values || {}), () => original.setStoredValues(values));
+        if (original.prepareListSave) next.prepareListSave = (name, id, items) => {
+            const run = original.prepareListSave(name, id, items);
+            return typeof run === 'function' ? () => track(name + ':' + id, run) : run;
+        };
+        if (original.saveUsageRecord) next.saveUsageRecord = record => track('token_usage_history', () => original.saveUsageRecord(record));
+        if (original.pauseWrites) next.pauseWrites = () => { writesPaused = true; return original.pauseWrites(); };
+        if (original.setWritesPaused) next.setWritesPaused = paused => { writesPaused = Boolean(paused); return original.setWritesPaused(paused); };
         if (original.deleteStoredValue) next.deleteStoredValue = name => track('delete:' + name, () => original.deleteStoredValue(name));
         if (original.setScopedStoredValue) next.setScopedStoredValue = (name, id, value, options) => track(name + ':' + id, () => original.setScopedStoredValue(name, id, value, options));
         if (original.deleteScopedStoredValue) next.deleteScopedStoredValue = (name, id) => track('delete:' + name + ':' + id, async () => {
@@ -79,7 +89,7 @@
                     event.preventDefault(); event.stopPropagation();
                     const action = retryActions.get(card);
                     if (action) action();
-                    else if (!context(card)?.busy) load(card, card.dataset.imageRequest, false);
+                    else if (!context(card)?.busy) load(card, '', false);
                 });
                 card.append(retryBtn);
             }
@@ -92,11 +102,23 @@
             if (img) { img.loading = 'lazy'; img.decoding = 'async'; if (imageObserver) { deferred.set(img, job.imageUrl); imageObserver.observe(img); } else img.src = job.imageUrl; }
         }
     }
-    function load(card, requestUrl = card.dataset.imageRequest, fresh = false, onRetry = null) {
-        const current = context(card), handler = hooks.get('image-request');
-        if (!current || !handler || !requestUrl) return;
-        retryActions.set(card, onRetry || (() => { if (!context(card)?.busy) load(card, requestUrl, fresh); }));
-        const url = new URL(requestUrl, location.href);
+    function imageRequestUrl(tag) {
+        const settings = get('settings') || {};
+        const artist = window.RPHubCardUtils?.getImageStyleArtists?.(settings.imageStyle, settings.customImageArtists) || '';
+        const url = new URL('/api/rp-image', location.origin);
+        for (const [name, value] of Object.entries({
+            tag, token: settings.imageGenKey || '', model: settings.imageModel || 'nai-diffusion-4-5-full', artist,
+            size: settings.imageSize || '竖图', steps: '40', scale: '6', cfg: '0', sampler: 'k_dpmpp_2m_sde',
+            negative: IMAGE_NEGATIVE, nocache: '0', noise_schedule: 'karras'
+        })) url.searchParams.set(name, String(value));
+        return url.href;
+    }
+    function load(card, requestUrl = '', fresh = false, onRetry = null) {
+        const current = context(card), handler = hooks.get('image-request'), tag = card.dataset.imageTag;
+        if (!current || !handler || (!requestUrl && !tag)) return;
+        const resolved = requestUrl || imageRequestUrl(tag);
+        retryActions.set(card, onRetry || (() => { if (!context(card)?.busy) load(card, resolved, fresh); }));
+        const url = new URL(resolved, location.href);
         if (!url.searchParams.get('token')) url.searchParams.set('token', current.imageGenKey);
         card.style.aspectRatio = { '横图': '1216/832', '方图': '1' }[url.searchParams.get('size')] || '832/1216';
         const task = handler({ card, requestUrl: url.href, fresh, ...current, render });
@@ -149,6 +171,7 @@
         } });
     }
     async function flush() {
+        if (writesPaused) return { ok: false, reason: '作者已暂停写入（读档失败或恢复中），请刷新页面后再同步。' };
         if (!mounted || startupError || !storage || ANCHORS.save.some(key => !markers.has(key))) return { ok: false, reason: '作者保存链路未就绪，请检查适配脚本。' };
         if (get('isConversationBusy') || get('storyBranchSwitching') || Number(get('switchingCharacterIndex')) >= 0) return { ok: false, reason: '请等待生成或角色切换完成。' };
         for (let pass = 0; pass < 32; pass++) {
@@ -463,8 +486,7 @@
         const tags = match[1].split(',').map(t => t.trim()).filter(Boolean);
         if (tags.length < 2) return;
         const i = Math.floor(Math.random() * (tags.length - 1)); [tags[i], tags[i + 1]] = [tags[i + 1], tags[i]];
-        const url = new URL(card.dataset.imageRequest, location.href); url.searchParams.set('tag', tags.join(', '));
-        await runReroll(card, current, original, match, tags, url.href);
+        await runReroll(card, current, original, match, tags, imageRequestUrl(tags.join(', ')));
     }, true);
     const H3_PRESET_NAME = 'H3 视频分镜';
     function summarizeCharacter(char) {
@@ -484,10 +506,11 @@
     function readCharacterProfile() {
         const char = get('currentCharacter');
         if (!char || typeof char !== 'object') return null;
+        const rawAvatar = String(get('currentCharacterAvatar') || char.avatar || '').trim();
         return {
             id: String(char.uuid || ''),
             name: String(char.name || '').trim(),
-            avatar: String(get('currentCharacterAvatar') || char.avatar || '').trim(),
+            avatar: /^data:image\/svg\+xml\b/i.test(rawAvatar) ? '' : rawAvatar,
             appearance: summarizeCharacter(char)
         };
     }
@@ -678,12 +701,12 @@
         worldInfo: readWorldInfo, presets: readEnabledPresets, presetList: readPresetList
     };
     const external = {
-        version: 2, anchors: ANCHORS.version, flush, context, describeCard, installUi,
+        version: 2, anchors: ANCHORS.version, flush, context, describeCard, installUi, imageRequestUrl,
         h3Preset, h3Context,
         imageKey: () => String(get('settings')?.imageGenKey || ''),
         register(name, handler) { hooks.set(name, handler); return () => { if (hooks.get(name) === handler) hooks.delete(name); }; },
-        capabilities() { const missing = ANCHORS.save.filter(key => !markers.has(key)); if (!mounted) missing.push('mounted'); if (!storage) missing.push('storage'); return { flush: !missing.length, images: Boolean(state && hooks.has('image-request')), missing }; },
-        status() { return { version: 2, anchors: ANCHORS.version, mounted, storage: Boolean(storage), startupError: startupError?.message || '', saveWatchers: Object.fromEntries(ANCHORS.save.map(key => [key, markers.has(key)])), hooks: [...hooks.keys()] }; }
+        capabilities() { const missing = ANCHORS.save.filter(key => !markers.has(key)); if (!mounted) missing.push('mounted'); if (!storage) missing.push('storage'); if (writesPaused) missing.push('writesPaused'); return { flush: !missing.length, images: Boolean(state && hooks.has('image-request')), missing }; },
+        status() { return { version: 2, anchors: ANCHORS.version, mounted, writesPaused, storage: Boolean(storage), startupError: startupError?.message || '', saveWatchers: Object.fromEntries(ANCHORS.save.map(key => [key, markers.has(key)])), hooks: [...hooks.keys()] }; }
     };
     window.RPHubExternal = external;
 })();

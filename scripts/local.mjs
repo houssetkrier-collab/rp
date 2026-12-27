@@ -94,12 +94,12 @@ try {
     console.log("本地工作台、登录、D1 和后台签到正常。");
   } else {
     console.log(
-      "\nRPH v3 · 本机工作台\n\n打开 " +
+      "\nRP Hub v" + rq("../package.json").version + " · 本机工作台\n\n打开 " +
         target +
         "\n完整 RP（需要访问上游网页） " + base +
         "\n本次启动口令 " +
         login +
-        "\n\n首次使用在创作页配置 H3。关网页可继续制作，请保持本窗口运行。\n按 Ctrl+C 停止领取新任务。项目保存在 " +
+        "\n\n首次使用请在「创作」里选择视频服务。关网页可继续制作，请保持本窗口运行。\n按 Ctrl+C 停止领取新任务。项目保存在 " +
         dir,
     );
     while (!stopper.signal.aborted) {

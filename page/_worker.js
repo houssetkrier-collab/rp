@@ -865,7 +865,7 @@ async function proxy(request, env, ctx, url) {
         .transform(new Response(response.body, { status: response.status, headers: h }));
 }
 // H3 视频认证。媒体标签和下载链接依靠同源 HttpOnly Cookie。
-const H3_ADDON_VERSION = '3.2.0';
+const H3_ADDON_VERSION = '4.0.0';
 const H3_AUTH_COOKIE = '__h3_auth';
 const H3_COOKIE_AGE = 30 * 24 * 60 * 60;
 const H3_PRESET_CACHE_MS = 60_000;

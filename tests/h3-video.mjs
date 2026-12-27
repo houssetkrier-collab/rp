@@ -9,7 +9,7 @@ import { Bucket, FixedLengthStream, HTMLRewriter } from "./platform.mjs";
 
 const ADDON_JS = await readFile(new URL("../page/h3-video.js", import.meta.url), "utf8");
 const VISUAL_PROFILES_KEY = "rp_hub_h3_visual_profiles_v1";
-const ADDON_VERSION = "3.2.0";
+const { version: ADDON_VERSION } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 const AUTH_COOKIE_NAME = "__h3_auth";
 const MAX_IMAGE_BYTES = 20 * 1024 ** 2;
 const MAX_VIDEO_BYTES = 64 * 1024 ** 2;
@@ -4232,7 +4232,9 @@ test("RP multi-platform config, custom gateway, task lookup and protected downlo
   const settings = { provider:"openrouter", baseUrl:gateway + "/videos", model:"custom/veo", times:[4,6,8] };
   const saved = await run(api + "/config", jsonBody({ ...settings, apiKey:key }));
   assert.equal(saved.baseUrl, gateway);
-  assert.equal((await run(api + "/status")).provider, "openrouter");
+  const status = await run(api + "/status");
+  assert.equal(status.provider, "openrouter");
+  assert.equal(status.addonVersion, ADDON_VERSION);
   await run(api + "/config", jsonBody({ ...settings, baseUrl:"https://other.example/v1" }), 400);
   const payload = { preset:saved.presets[0].name, seconds:6, prompt:"海上日出", idempotencyKey:"check-1" };
   const {job} = await run(api + "/jobs", jsonBody(payload));
@@ -4255,6 +4257,7 @@ test("RP multi-platform drawer loads models, durations and clears keys on switch
     $(selector).value = value;
     $(selector).dispatchEvent(new window.Event("change"));
   }
+  assert.equal($("#rp-version").textContent, "RP v" + ADDON_VERSION);
   change("#h3-provider","openrouter");
   assert.equal($("#video-options").hidden, false);
   $("#h3-card-code").value = "demo-key";

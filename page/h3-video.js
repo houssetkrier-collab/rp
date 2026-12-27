@@ -1,4 +1,4 @@
-// H3 视频原生影视工作台（v2.0）：双主题融入、高光预设联动、划词拍片、忠实分镜与分页角色库。
+// RP Hub 多平台视频工作台，沿用 H3 视频入口、分镜与角色片库。
 (() => {
   "use strict";
 
@@ -268,6 +268,8 @@
     #video-options, #video-id-fields { display: grid; gap: 9px; min-width: 0; }
     #video-help { line-height: 1.55; color: var(--text-2); }
     #video-model-menu { text-overflow: ellipsis; }
+    #rp-release > summary { color: var(--accent); font-weight: 600; }
+    #rp-release p { margin-top: 6px; line-height: 1.6; }
     .conn-summary {
       display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
     }
@@ -1291,6 +1293,12 @@
                   <button class="btn primary" id="save-conn" type="button">测试并保存</button>
                   <button class="btn" id="cancel-conn" type="button" hidden>取消</button>
                 </div>
+                <details class="hint" id="rp-release" hidden>
+                  <summary><span id="rp-version"></span> · 多平台视频工作台</summary>
+                  <p>原 H3 地址和卡密可以继续用。使用 RunningHub 时，选择官方 API Key 模式，只填中国站密钥即可。</p>
+                  <p>使用其他平台时，先选视频服务，再填接口地址和模型 ID。看到「获取模型」时，可以直接从列表选择。</p>
+                  <p>用中转站时，请按服务商文档选择对应的视频接口和提交格式。</p>
+                </details>
               </div>
             </div>
 
@@ -2527,6 +2535,8 @@
   });
 
   function renderConnBox() {
+    $("#rp-release").hidden = !status?.addonVersion;
+    $("#rp-version").textContent = status?.addonVersion ? "RP v" + status.addonVersion : "";
     const configured = Boolean(status?.cardConfigured);
     const showEditor = editingConn || !configured;
     connSummary.hidden = showEditor;

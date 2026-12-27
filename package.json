@@ -1,8 +1,9 @@
 {
   "name": "rp-hub-magic",
+  "version": "4.0.0",
   "private": true,
   "type": "module",
-  "description": "RP Hub 魔改版：Cloudflare Pages Worker + 注入脚本，云同步/图片托管/适配层。",
+  "description": "RP Hub 魔改版，提供多平台视频工作台、聊天生图、图片托管和云同步。",
   "engines": {
     "node": ">=22.13"
   },

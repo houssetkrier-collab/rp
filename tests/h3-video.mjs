@@ -9,7 +9,7 @@ import { Bucket, FixedLengthStream, HTMLRewriter } from "./platform.mjs";
 
 const ADDON_JS = await readFile(new URL("../page/h3-video.js", import.meta.url), "utf8");
 const VISUAL_PROFILES_KEY = "rp_hub_h3_visual_profiles_v1";
-const ADDON_VERSION = "3.0.0";
+const ADDON_VERSION = "3.1.0";
 const AUTH_COOKIE_NAME = "__h3_auth";
 const MAX_IMAGE_BYTES = 20 * 1024 ** 2;
 const MAX_VIDEO_BYTES = 64 * 1024 ** 2;
@@ -4122,4 +4122,75 @@ test("ignores RP-Hub 2.0.7 SVG defaultAvatar placeholder on message click", asyn
   clickMessage("#m0");
   await settleAddon();
   assert.equal(ui.querySelectorAll("#refs .ref-card").length, 0, "SVG placeholder avatar must not be attached as reference image");
+});
+
+test("RunningHub RP switches providers, uploads a reference, submits once and streams a result", async t => {
+  const site = { H3_BASE_URL: "https://h3.example", H3_CARD_CODE: "demo-h3-card", RP_SYNC_R2: makeBucket() };
+  const ctx = makeContext(), jar = new Map();
+  const key = "demo-runninghub-api-key", taskId = "2013508786110730241";
+  let submissions = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const target = new URL(url), headers = new Headers(init.headers);
+    if (target.hostname === "cdn.example") {
+      assert.equal(headers.has("Authorization"), false);
+      return new Response(bytes, { headers: { "Content-Type": "video/mp4", "Content-Length": String(bytes.length) } });
+    }
+    if (target.hostname === "h3.example") {
+      assert.equal(headers.get("Authorization"), "Bearer demo-h3-card");
+      return Response.json({ presets: [{ name: "standard_portrait", family: "recipe", available: true }] });
+    }
+    assert.equal(target.origin, "https://www.runninghub.cn");
+    if (headers.get("Authorization") !== "Bearer " + key) return new Response(null, { status: 401 });
+    if (target.pathname === "/uc/openapi/accountStatus") return Response.json({ code: 0, data: { remainCoins: "1" } });
+    if (target.pathname === "/openapi/v2/media/upload/binary") {
+      assert.ok(init.body.get("file"));
+      return Response.json({ code: 0, data: { download_url: "https://cdn.example/i.png" } });
+    }
+    const body = JSON.parse(init.body);
+    if (target.pathname === "/openapi/v2/query") {
+      assert.equal(body.taskId, taskId);
+      return Response.json({ taskId, status: "SUCCESS", results: [{ url: "https://cdn.example/movie.mp4", outputType: "mp4" }] });
+    }
+    assert.equal(target.pathname, "/openapi/v2/minimax/hailuo-h3/multimodal-to-video");
+    assert.deepEqual(body.imageUrls, ["https://cdn.example/i.png"]);
+    assert.equal(body.ratio, "9:16");
+    submissions++;
+    return Response.json({ taskId, status: "RUNNING" });
+  });
+  async function run(path, init = {}, expected = 200) {
+    const headers = new Headers(init.headers);
+    headers.set("Cookie", [...jar].map(([k,v]) => k + "=" + v).join("; "));
+    const res = await worker.fetch(req(path, { ...init, headers }), site, ctx);
+    assert.equal(res.status, expected, res.status !== expected ? await res.clone().text() : "");
+    for (const item of res.headers.getSetCookie()) {
+      assert.match(item, /HttpOnly/);
+      const [k,v] = item.split(";")[0].split("=");
+      jar.set(k,v);
+    }
+    if (path.startsWith("/__h3/media")) return res.text();
+    const data = await res.json();
+    assert.ok(!JSON.stringify(data).includes(key));
+    return data;
+  }
+  const config = api + "/config";
+  await run(config, jsonBody({ provider: "runninghub", apiKey: "wrong" }), 400);
+  assert.equal(jar.size, 0);
+  const saved = await run(config, jsonBody({ provider: "runninghub", apiKey: key }));
+  assert.equal(saved.presets.length, 4);
+  assert.equal((await run(api + "/status")).provider, "runninghub");
+  const form = new FormData();
+  form.set("kind", "image");
+  form.set("file", new Blob([bytes], { type: "image/png" }), "input.png");
+  const ref = (await run(api + "/uploads", { method: "POST", body: form })).ref;
+  const payload = { preset: "rh_minimax_h3_portrait", prompt: "一列火车进站", images: [ref], idempotencyKey: "demo-id" };
+  const { job } = await run(api + "/jobs", jsonBody(payload));
+  assert.equal(job.id, "rh_" + taskId);
+  assert.equal((await run(api + "/jobs", jsonBody(payload))).replayed, true);
+  assert.equal(submissions, 1);
+  assert.equal(await run("/__h3/media/" + job.id), "0123456789");
+  assert.equal((await run(api + "/jobs/" + job.id)).job.status, "done");
+  await Promise.all(ctx.pending);
+  const old = await run(config, jsonBody({ baseUrl: site.H3_BASE_URL }));
+  assert.equal(old.provider, "h3");
+  assert.equal((await run(api + "/jobs/" + job.id)).job.prompt, payload.prompt);
 });

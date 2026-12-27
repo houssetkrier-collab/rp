@@ -5,13 +5,24 @@ import { resolve, join } from "node:path";
 import { execFileSync } from "node:child_process";
 const src = resolve(process.argv[2] || "../rph-h3-worker");
 const req = createRequire(join(src, "package.json"));
-const { buildSync } = createRequire(req.resolve("wrangler"))("esbuild");
+const { build } = createRequire(req.resolve("wrangler"))("esbuild");
 const revision = execFileSync("git", ["-C", src, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-const result = buildSync({
+const result = await build({
+  // Bind the two RP-only adapters without writing to the standalone checkout.
+  plugins: [{ name: "rp-video", setup(builder) {
+    builder.onResolve({ filter: /^rp-runninghub$/ }, () => ({ path: "runninghub", namespace: "rp" }));
+    builder.onResolve({ filter: /^\.\/h3-client\.ts$/ }, args => /[\\/]films\.ts$/.test(args.importer)
+      ? { path: "video-client", namespace: "rp" } : undefined);
+    builder.onLoad({ filter: /.*/, namespace: "rp" }, async args => ({
+      contents: await readFile(new URL("./" + args.path + ".ts", import.meta.url), "utf8"),
+      loader: "ts", resolveDir: join(src, "src")
+    }));
+  } }],
   stdin: {
     contents: [
       'export { studio, studioReady } from "./src/films.ts";',
       'export { H3ApiError } from "./src/h3-client.ts";',
+      'export * as rh from "rp-runninghub";',
       'export { provider, models } from "./src/providers.ts";',
       'export { standalone } from "./src/standalone.ts";'
     ].join("\n"),

@@ -865,7 +865,7 @@ async function proxy(request, env, ctx, url) {
         .transform(new Response(response.body, { status: response.status, headers: h }));
 }
 // H3 视频认证。媒体标签和下载链接依靠同源 HttpOnly Cookie。
-const H3_ADDON_VERSION = '3.0.0';
+const H3_ADDON_VERSION = '3.1.0';
 const H3_AUTH_COOKIE = '__h3_auth';
 const H3_COOKIE_AGE = 30 * 24 * 60 * 60;
 const H3_PRESET_CACHE_MS = 60_000;
@@ -1194,6 +1194,7 @@ function normalizeH3Presets(rawList) {
     ];
 }
 async function fetchH3Presets(baseUrl, cardCode, env, bypassCache = false, strict = false) {
+    if (baseUrl === RPFilmStudio.rh.base) return RPFilmStudio.rh.presets(cardCode, strict || bypassCache);
     const normalizedBase = normalizeH3BaseUrl(baseUrl);
     const cacheMap = env ? state(env).h3Presets : null;
     const cacheKey = cacheMap ? normalizedBase + ':' + await hash(cardCode) : '';
@@ -1229,6 +1230,7 @@ async function uploadH3Asset(baseUrl, cardCode, input) {
     if (input.file.size > maxBytes) {
         throw new H3ApiError(413, "file_too_large", `文件体积超出限制（最大 ${Math.round(maxBytes / 1024 / 1024)}MB）`);
     }
+    if (baseUrl === RPFilmStudio.rh.base) return RPFilmStudio.rh.upload(cardCode, input.filename, () => input.file.size, input.file);
     const mime = input.file.type || "application/octet-stream";
     try {
         const presignRes = await fetch(apiUrl(baseUrl, "/uploads/presign"), {
@@ -1319,6 +1321,7 @@ async function uploadH3Asset(baseUrl, cardCode, input) {
     return uploadH3Multipart(baseUrl, cardCode, input.kind, input.filename, ()=>blob.size, formData);
 }
 async function uploadH3Multipart(baseUrl, cardCode, kind, filename, size, body, boundary) {
+    if (baseUrl === RPFilmStudio.rh.base) return RPFilmStudio.rh.upload(cardCode, filename, size, body, boundary);
     const endpointPath = kind === "image" ? "/uploads" : "/uploads/" + kind;
     const response = await fetch(apiUrl(baseUrl, endpointPath), {
         method: "POST",
@@ -1421,6 +1424,7 @@ function normalizeJob(job, expectedId) {
     };
 }
 async function getH3Job(baseUrl, cardCode, h3JobId) {
+    if (baseUrl === RPFilmStudio.rh.base) return RPFilmStudio.rh.getJob(cardCode, h3JobId);
     const response = await fetch(apiUrl(baseUrl, `/jobs/${h3JobId}`), {
         headers: authHeaders(cardCode),
         redirect: "manual",
@@ -1453,6 +1457,7 @@ async function findH3JobByRequestId(baseUrl, cardCode, clientRequestId) {
     return { supported: true, job: null };
 }
 async function cancelH3Job(baseUrl, cardCode, h3JobId) {
+    if (baseUrl === RPFilmStudio.rh.base) return RPFilmStudio.rh.unsupportedCancel();
     const response = await fetch(apiUrl(baseUrl, `/jobs/${h3JobId}/cancel`), {
         method: "POST",
         headers: authHeaders(cardCode),
@@ -1463,6 +1468,7 @@ async function cancelH3Job(baseUrl, cardCode, h3JobId) {
     return normalizeJob(data.job, h3JobId);
 }
 async function deleteH3Job(baseUrl, cardCode, h3JobId) {
+    if (baseUrl === RPFilmStudio.rh.base) return;
     const response = await fetch(apiUrl(baseUrl, `/jobs/${h3JobId}`), {
         method: "DELETE",
         headers: authHeaders(cardCode),
@@ -1479,6 +1485,7 @@ async function deleteH3Job(baseUrl, cardCode, h3JobId) {
     await response.body?.cancel();
 }
 async function fetchH3Media(baseUrl, cardCode, h3JobId, kind, download = false, rangeHeader, method = "GET", ifRange) {
+    if (baseUrl === RPFilmStudio.rh.base) return RPFilmStudio.rh.media(cardCode, h3JobId, kind, rangeHeader, method, ifRange);
     const suffix = kind === "video" ? `/jobs/${h3JobId}/video${download ? "?download=1" : ""}` : `/jobs/${h3JobId}/poster`;
     const rangeHeaders = {};
     if (rangeHeader) rangeHeaders.Range = rangeHeader;
@@ -1851,7 +1858,7 @@ function readH3ArchiveError(env, id, storedCtx = null) {
 async function readH3Context(bucket, id) {
     const obj = await bucket.get(h3Keys(id).ctx);
     if (!obj) return null;
-    try { return await readJson(obj, 16384); } catch { return null; }
+    try { return await readJson(obj, 128 * 1024); } catch { return null; }
 }
 
 function sanitizeH3RefUrl(raw) {
@@ -2017,7 +2024,7 @@ async function persistH3Job(env, baseUrl, cardCode, job, extraCharacter = '', ex
             h3JobId: id,
             preset: (job.preset || job.workflow_id || input?.preset || input?.workflow_id || 'standard').slice(0, 256),
             ...(workflowId ? { workflowId } : {}),
-            prompt: String(job.prompt || '').slice(0, 16000),
+            prompt: String(job.prompt || storedCtx?.prompt || '').slice(0, 16000),
             characterName,
             width: job.width ?? input?.width ?? null,
             height: job.height ?? input?.height ?? null,
@@ -2109,6 +2116,10 @@ async function deleteH3JobEverywhere(env, base, card, id, { currentScope = '', e
         });
     }
 
+    if (base === RPFilmStudio.rh.base) {
+        if (bucket) await deleteH3JobFromR2(env, id);
+        return { deleted: true, r2Deleted: Boolean(bucket), upstreamDeleted: false, warning: "已移除本站记录，RunningHub 官网任务不受影响。" };
+    }
     if (bucket && (hasR2State || alreadyDeleted)) {
         if (hasR2State) await deleteH3JobFromR2(env, id);
         if (shouldCallUpstream) {
@@ -2565,6 +2576,7 @@ function validateUserH3BaseUrl(raw, siteOrigin = '') {
     } catch {
         throw new H3ApiError(400, 'invalid_base_url', 'H3 接口地址需为有效的公网 HTTPS 域名');
     }
+    if (RPFilmStudio.rh.isOfficial(parsed.hostname)) throw new H3ApiError(400, "invalid_base_url", "请切换到 RunningHub 模式，只需填写 API Key。");
     if (siteOrigin && parsed.origin === siteOrigin) {
         throw new H3ApiError(400, 'invalid_base_url', '不能将当前站点地址作为 H3 接口地址');
     }
@@ -2585,6 +2597,9 @@ async function h3(request, env, ctx, url) {
         STUDIO_SECRET: env.STUDIO_SECRET, RUNNER_TOKEN: env.RUNNER_TOKEN
     };
     const envCard = String(env.H3_CARD_CODE || '').trim();
+    const rh = RPFilmStudio.rh;
+    const rhKey = readH3Cookie(request, rh.keyCookie);
+    const usingRH = readH3Cookie(request, rh.modeCookie) === "runninghub";
     const cookieCard = readH3Cookie(request, H3_CARD_COOKIE);
     const rawCookieBase = readH3Cookie(request, H3_BASE_COOKIE);
     let cookieBase = '';
@@ -2632,16 +2647,20 @@ async function h3(request, env, ctx, url) {
         if (method === 'GET' && path === '/__h3/api/status') {
             const authed = await h3Authorized(request, h3Pass, origin);
             const serverBase = await resolveDefaultBase().catch(() => '');
-            const activeBase = cookieBase || serverBase;
+            const activeBase = usingRH ? rh.base : cookieBase || serverBase;
             const hasCustomBase = Boolean(cookieBase && cookieBase !== serverBase);
-            const statusCard = hasCustomBase ? cookieCard : (cookieCard || envCard);
+            const statusCard = usingRH ? rhKey : hasCustomBase ? cookieCard : (cookieCard || envCard);
             const statusSource = cookieCard ? 'local' : (!hasCustomBase && serverBase && envCard) ? 'server' : 'none';
             const accountScope = authed ? await h3AccountScope(activeBase, statusCard) : '';
             return reply({
                 authRequired: Boolean(h3Pass),
                 authenticated: authed,
                 cardConfigured: Boolean(activeBase && statusCard),
-                cardSource: statusSource,
+                cardSource: usingRH ? (rhKey ? "local" : "none") : statusSource,
+              ...(authed && (rhKey || usingRH) ? {
+                provider: usingRH ? "runninghub" : "h3", runninghubConfigured: Boolean(rhKey),
+                h3BaseUrl: cookieBase || serverBase, h3Local: Boolean(cookieCard),
+              } : {}),
                 baseUrl: authed ? activeBase : '',
                 defaultBaseUrl: authed ? serverBase : '',
                 serverCardConfigured: Boolean(serverBase && envCard),
@@ -2713,14 +2732,32 @@ async function h3(request, env, ctx, url) {
 
         if (path.startsWith('/__h3/api/studio/')) {
             const server = await resolveDefaultBase().catch(() => '');
-            const card = cookieBase && cookieBase !== server ? cookieCard : (cookieCard || envCard);
-            const res = await RPFilmStudio.studio(request, studioEnv, cookieBase || server, card);
+            const card = usingRH ? rhKey : cookieBase && cookieBase !== server ? cookieCard : (cookieCard || envCard);
+            const res = await RPFilmStudio.studio(request, studioEnv, usingRH ? rh.base : cookieBase || server, card);
             if (method === 'POST' && res.ok && !path.endsWith('/models') && !path.endsWith('/image')) state(env).storage = null;
             return res;
         }
         const defaultBaseUrl = await resolveDefaultBase();
         if ((path === '/__h3/api/config' || path === '/__h3/api/card') && (method === 'POST' || method === 'DELETE')) {
             const body = method === 'DELETE' ? { clear: true } : await readH3Json(request);
+            if (body.provider === "runninghub") {
+                const apiKey = rh.readKey(body, rhKey);
+                redact = h3Redactor(env, apiKey);
+                const verified = await rh.presets(apiKey, true);
+                return reply({
+                    ok: true, provider: "runninghub", cardConfigured: true, cardSource: "local",
+                    baseUrl: rh.base, defaultBaseUrl, serverCardConfigured: Boolean(defaultBaseUrl && envCard),
+                    runninghubConfigured: true, h3BaseUrl: cookieBase || defaultBaseUrl, h3Local: Boolean(cookieCard),
+                    accountScope: await h3AccountScope(rh.base, apiKey),
+                    ...verified,
+                }, 200, [
+                    h3Cookie(rh.keyCookie, encodeURIComponent(apiKey), secure),
+                    h3Cookie(rh.modeCookie, "runninghub", secure),
+                ]);
+            }
+            if ((body.provider !== undefined && body.provider !== "h3") || body.apiKey !== undefined) {
+                return errorReply(400, "invalid_provider", "请选择正确的视频服务商。");
+            }
             const clearAll = method === 'DELETE' || body.clear === true ||
                 (body.cardCode === '' && (body.baseUrl === undefined || body.baseUrl === ''));
             if (clearAll) {
@@ -2733,7 +2770,8 @@ async function h3(request, env, ctx, url) {
                     defaultBaseUrl,
                     serverCardConfigured: Boolean(defaultBaseUrl && envCard),
                     accountScope
-                }, 200, [h3CardCookie('', secure), h3BaseCookie('', secure)]);
+                }, 200, [h3CardCookie('', secure), h3BaseCookie('', secure),
+                    h3Cookie(rh.keyCookie, '', secure), h3Cookie(rh.modeCookie, '', secure)]);
             }
             if (body.cardCode !== undefined && typeof body.cardCode !== 'string') {
                 return errorReply(400, 'invalid_card', '卡密格式无效');
@@ -2749,6 +2787,10 @@ async function h3(request, env, ctx, url) {
             const effectiveBase = validatedBase || defaultBaseUrl;
             if (!effectiveBase) {
                 return errorReply(400, 'invalid_base_url', '请填写 H3 接口地址');
+            }
+            if (effectiveBase === rh.base) return errorReply(400, "invalid_base_url", "请切换到 RunningHub 模式。");
+            if (usingRH && !nextCard && cookieCard && effectiveBase !== (cookieBase || defaultBaseUrl)) {
+              return errorReply(400, "invalid_card", "接口地址已更改，请重新填写对应的 H3 卡密。");
             }
             const isCustomBase = effectiveBase !== defaultBaseUrl;
             // 严禁把服务端环境变量 H3_CARD_CODE 发往用户自定义域名。
@@ -2767,6 +2809,7 @@ async function h3(request, env, ctx, url) {
                 throw error;
             }
             const cookies = [];
+            if (usingRH) cookies.push(h3Cookie(rh.modeCookie, "", secure));
             if (nextCard) cookies.push(h3CardCookie(nextCard, secure));
             cookies.push(h3BaseCookie(validatedBase && validatedBase !== defaultBaseUrl ? validatedBase : '', secure));
             const accountScope = await h3AccountScope(effectiveBase, effectiveCard);
@@ -2775,6 +2818,7 @@ async function h3(request, env, ctx, url) {
                 cardConfigured: true,
                 cardSource: (nextCard || cookieCard) ? 'local' : 'server',
                 baseUrl: effectiveBase,
+                ...(rhKey ? { provider: "h3", runninghubConfigured: true, h3BaseUrl: effectiveBase, h3Local: Boolean(nextCard || cookieCard) } : {}),
                 defaultBaseUrl,
                 serverCardConfigured: Boolean(envCard),
                 accountScope,
@@ -2796,9 +2840,9 @@ async function h3(request, env, ctx, url) {
             return reply({ r2Enabled: true, ...page });
         }
 
-        const base = cookieBase || defaultBaseUrl;
+        const base = usingRH ? rh.base : cookieBase || defaultBaseUrl;
         const hasCustomBase = base !== defaultBaseUrl;
-        const runtimeCard = hasCustomBase ? cookieCard : (cookieCard || envCard);
+        const runtimeCard = usingRH ? rhKey : hasCustomBase ? cookieCard : (cookieCard || envCard);
         const currentScope = await h3AccountScope(base, runtimeCard);
         redact = h3Redactor(env, runtimeCard);
         if (method === 'GET' && path === '/__h3/api/presets') {
@@ -2813,7 +2857,9 @@ async function h3(request, env, ctx, url) {
             if (!clientRequestId || !/^[\x21-\x7E]{1,255}$/.test(clientRequestId)) {
                 return errorReply(400, 'invalid_client_request_id', '查询任务防重复标识无效');
             }
-            const found = await findH3JobByRequestId(base, requireH3Card(runtimeCard), clientRequestId);
+            const found = base === rh.base
+                ? await rh.lookup(requireH3Card(runtimeCard), clientRequestId, bucket)
+                : await findH3JobByRequestId(base, requireH3Card(runtimeCard), clientRequestId);
             if (!found.job) return reply({ supported: found.supported, found: false, job: null });
             if (bucket && await isH3Deleted(bucket, found.job.id)) {
                 return reply({ supported: true, found: false, deleted: true, job: null });
@@ -2832,12 +2878,18 @@ async function h3(request, env, ctx, url) {
             }
             const characterName = cleanH3Character(body.characterName || '');
             const payload = buildH3JobPayload(body);
-            const created = await createH3Job(base, requireH3Card(runtimeCard), payload, key || crypto.randomUUID());
-            const storedInput = sanitizeH3JobInput(body, payload);
+            const created = base === rh.base
+                ? await rh.create(requireH3Card(runtimeCard), payload, key || crypto.randomUUID(), bucket)
+                : await createH3Job(base, requireH3Card(runtimeCard), payload, key || crypto.randomUUID());
+            // RunningHub reference URLs are temporary and signed. Keep them out of the shared archive.
+            const storedInput = base === rh.base
+                ? { preset: payload.preset, seconds: payload.seconds ?? 15 }
+                : sanitizeH3JobInput(body, payload);
             const normalizedBase = normalizeH3BaseUrl(base);
             if (bucket && (characterName || storedInput || currentScope)) {
                 await bucket.put(h3Keys(created.job.id).ctx, JSON.stringify({
                     characterName,
+                    ...(base === rh.base ? { prompt: payload.prompt.slice(0, 16000) } : {}),
                     ...(storedInput ? { input: storedInput } : {}),
                     ...(currentScope ? { accountScope: currentScope, baseUrl: normalizedBase } : {})
                 }), {
@@ -2987,8 +3039,9 @@ var RPFilmStudio = (() => {
   var stdin_exports = {};
   __export(stdin_exports, {
     H3ApiError: () => H3ApiError,
-    models: () => models,
+    models: () => models2,
     provider: () => provider,
+    rh: () => runninghub_exports,
     standalone: () => standalone,
     studio: () => studio,
     studioReady: () => studioReady
@@ -2997,8 +3050,8 @@ var RPFilmStudio = (() => {
   // src/auth.ts
   var textEncoder = new TextEncoder();
   async function sha256Bytes(value) {
-    const digest2 = await crypto.subtle.digest("SHA-256", textEncoder.encode(value));
-    return new Uint8Array(digest2);
+    const digest3 = await crypto.subtle.digest("SHA-256", textEncoder.encode(value));
+    return new Uint8Array(digest3);
   }
   async function constantTimeEqual(a, b) {
     const [hashA, hashB] = await Promise.all([sha256Bytes(a), sha256Bytes(b)]);
@@ -3277,8 +3330,8 @@ var RPFilmStudio = (() => {
   var PRESET_CACHE_MS = 6e4;
   var presetCache = /* @__PURE__ */ new Map();
   async function presetCacheKey(baseUrl, cardCode) {
-    const digest2 = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(cardCode));
-    const hex = Array.from(new Uint8Array(digest2), (b) => b.toString(16).padStart(2, "0")).join("");
+    const digest3 = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(cardCode));
+    const hex = Array.from(new Uint8Array(digest3), (b) => b.toString(16).padStart(2, "0")).join("");
     return `${baseUrl}:${hex}`;
   }
   async function fetchH3Presets(baseUrl, cardCode, bypassCache = false, strict = false) {
@@ -3298,11 +3351,11 @@ var RPFilmStudio = (() => {
       throw new H3ApiError(400, "invalid_base_url", "该地址未返回有效的 H3 预设列表，请核对接口地址");
     }
     const rawList = Array.isArray(data?.presets) ? data.presets : [];
-    const presets = normalizeH3Presets(rawList);
-    if (strict && !presets.some((item) => item.available && item.inputKind === "text")) {
+    const presets2 = normalizeH3Presets(rawList);
+    if (strict && !presets2.some((item) => item.available && item.inputKind === "text")) {
       throw new H3ApiError(400, "no_available_presets", "接口未返回可用的视频生成预设，请检查 H3 地址、卡密权限或服务状态。");
     }
-    const result = rawList.length === 0 ? { presets: H3_DEFAULT_PRESETS, source: "fallback" } : { presets, source: "live" };
+    const result = rawList.length === 0 ? { presets: H3_DEFAULT_PRESETS, source: "fallback" } : { presets: presets2, source: "live" };
     for (const [k, entry] of presetCache) {
       if (entry.until <= Date.now()) presetCache.delete(k);
     }
@@ -3537,6 +3590,300 @@ var RPFilmStudio = (() => {
     return response;
   }
 
+  // rp:runninghub
+  var runninghub_exports = {};
+  __export(runninghub_exports, {
+    base: () => base,
+    create: () => create,
+    getJob: () => getJob,
+    isOfficial: () => isOfficial,
+    keyCookie: () => keyCookie,
+    lookup: () => lookup,
+    media: () => media,
+    modeCookie: () => modeCookie,
+    presets: () => presets,
+    readKey: () => readKey,
+    unsupportedCancel: () => unsupportedCancel,
+    upload: () => upload
+  });
+  var origin = "https://www.runninghub.cn";
+  var base = origin + "/openapi/v2";
+  var keyCookie = "__h3_rh_key";
+  var modeCookie = "__h3_provider";
+  var isOfficial = (host) => /(?:^|\.)runninghub\.(?:cn|ai)\.?$/i.test(host);
+  var models = [
+    { id: "minimax_h3", label: "MiniMax H3", path: "minimax/hailuo-h3", resolution: "2K", end: 15 },
+    { id: "seedance_25", label: "Seedance 2.5", path: "bytedance/seedance-2.5-token", resolution: "720p", end: 30 }
+  ];
+  var catalog = models.flatMap((model) => [false, true].map((vertical) => {
+    const preset = {
+      name: "rh_" + model.id + (vertical ? "_portrait" : "_landscape"),
+      label: model.label + " · " + model.resolution + (vertical ? " 竖屏 9:16" : " 横屏 16:9"),
+      family: "direct",
+      inputKind: "text",
+      available: true,
+      maxImages: 9,
+      maxRefVideos: 3,
+      maxRefAudios: 3,
+      defaultSeconds: 15,
+      durations: model.end === 30 ? [5, 10, 15, 20, 25, 30] : [5, 10, 15],
+      description: "RunningHub 按实际用量计费。支持文字和多模态参考，上传链接约 1 天有效。"
+    };
+    return { model, preset, ratio: vertical ? "9:16" : "16:9" };
+  }));
+  function invalid(message) {
+    throw new H3ApiError(400, "invalid_job", message);
+  }
+  function invalidKey() {
+    throw new H3ApiError(400, "invalid_card", "RunningHub API Key 无效或无访问权限，请检查密钥和账户。");
+  }
+  function badResponse() {
+    throw new H3ApiError(502, "rh_response", "RunningHub 响应异常。若已提交，请先在官网核对任务，避免重复扣费。");
+  }
+  function shortCode(value) {
+    const code = String(value ?? "");
+    return /^[A-Za-z0-9_-]{1,24}$/.test(code) ? "（" + code + "）" : "";
+  }
+  async function send(key, path, json2, upload2, boundary) {
+    if (!/^[\x21-\x7e]{1,512}$/.test(key)) invalidKey();
+    const headers = { Authorization: "Bearer " + key };
+    if (!upload2) headers["Content-Type"] = "application/json";
+    else if (boundary) headers["Content-Type"] = "multipart/form-data; boundary=" + boundary;
+    const response = await fetch(origin + path, {
+      method: "POST",
+      headers,
+      redirect: "manual",
+      body: upload2 || JSON.stringify(json2),
+      signal: AbortSignal.timeout(upload2 ? 9e4 : 3e4)
+    });
+    if (!response.ok || !response.body) {
+      await response.body?.cancel();
+      if ([401, 403].includes(response.status)) invalidKey();
+      if (response.status === 429) throw new H3ApiError(429, "rh_busy", "RunningHub 并发或频率已达上限，请稍后再试。");
+      throw new H3ApiError(502, "rh_http", "RunningHub 请求失败（HTTP " + response.status + "），请核对官网记录。");
+    }
+    const blob = await collectBlob(
+      readChunks(response.body),
+      1024 * 1024,
+      () => new H3ApiError(502, "rh_response", "RunningHub 响应过大")
+    );
+    let result;
+    try {
+      result = JSON.parse(await blob.text());
+    } catch {
+      return badResponse();
+    }
+    if (!result || typeof result !== "object" || Array.isArray(result)) badResponse();
+    const code = result.errorCode || result.code;
+    if (code && String(code) !== "0" && !result.taskId) {
+      const reason = [code, result.errorMessage, result.msg].join(" ");
+      if (/api.?key|unauthoriz|鉴权|密钥/i.test(reason)) invalidKey();
+      const message = /balance|insufficient|余额|积分|coins/i.test(reason) ? "RunningHub 余额或积分不足" : "RunningHub 拒绝了请求，请检查账户权限、模型和素材";
+      throw new H3ApiError(400, "provider_rejected", message + shortCode(code));
+    }
+    return result;
+  }
+  function readKey(body, saved) {
+    if (body.baseUrl || body.cardCode) invalid("RunningHub 使用固定官方地址，请仅填写 API Key。");
+    const key = body.apiKey === void 0 ? saved : typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+    if (!key) invalidKey();
+    return key;
+  }
+  async function presets(key, verify) {
+    if (verify) {
+      const info = await send(key, "/uc/openapi/accountStatus", { apikey: key });
+      if (String(info.code) !== "0" || !info.data || typeof info.data !== "object" || Array.isArray(info.data)) badResponse();
+    }
+    return { presets: catalog.map((x) => x.preset), source: "runninghub" };
+  }
+  async function upload(key, name, size, file2, boundary) {
+    let body;
+    if (file2 instanceof Blob) {
+      const form = new FormData();
+      form.append("file", file2, name);
+      body = form;
+    } else body = file2;
+    const data = await send(key, "/openapi/v2/media/upload/binary", void 0, body, boundary);
+    const ref = data.data?.download_url;
+    if (!ref || typeof ref !== "string" || String(data.code) !== "0") badResponse();
+    assertSafeExternalImageUrl(ref);
+    return { ref, name, size: size(), seconds: null };
+  }
+  function submission(p) {
+    const entry = catalog.find((x) => x.preset.name === p.preset);
+    if (!entry || !p.prompt?.trim() || p.workflow_id || p.video) invalid("请选择 RunningHub 视频规格并填写提示词。");
+    const { preset, model, ratio } = entry;
+    const seconds = p.seconds ?? preset.defaultSeconds;
+    if (!preset.durations.includes(seconds)) invalid("当前 RunningHub 规格不支持所选时长。");
+    const refs = (urls = [], max) => {
+      if (urls.length > max) invalid("参考素材数量超过当前模型限制。");
+      for (const url of urls) {
+        try {
+          assertSafeExternalImageUrl(url);
+        } catch {
+          invalid("请在 RunningHub 模式重新上传参考素材。");
+        }
+      }
+      return urls.length ? urls : void 0;
+    };
+    const imageUrls = refs(p.images, preset.maxImages);
+    const videoUrls = refs(p.ref_videos, preset.maxRefVideos);
+    const audioUrls = refs(p.ref_audios, preset.maxRefAudios);
+    const minimax = model.id === "minimax_h3";
+    const mode = imageUrls || videoUrls || audioUrls ? minimax ? "multimodal-to-video" : "multimodal-video" : "text-to-video";
+    return {
+      path: "/openapi/v2/" + model.path + "/" + mode,
+      body: { prompt: p.prompt, duration: String(seconds), ratio, resolution: model.resolution, imageUrls, videoUrls, audioUrls }
+    };
+  }
+  function taskId(data) {
+    if (typeof data.taskId !== "string" || !/^[A-Za-z0-9_-]{1,61}$/.test(data.taskId)) badResponse();
+    return "rh_" + data.taskId;
+  }
+  function videoUrl(data) {
+    if (!Array.isArray(data.results)) return "";
+    return data.results.find((item) => typeof item?.url === "string" && (/^(?:video(?:\/mp4)?|mp4|mov|webm)$/i.test(item.outputType || "") || /\.(?:mp4|mov|webm)(?:[?#]|$)/i.test(item.url)))?.url || "";
+  }
+  function jobOf(data, input) {
+    const statuses = /* @__PURE__ */ new Map([
+      ["QUEUED", "pending"],
+      ["PENDING", "pending"],
+      ["RUNNING", "running"],
+      ["SUCCESS", "done"],
+      ["FAILED", "failed"],
+      ["CANCELED", "cancelled"],
+      ["CANCELLED", "cancelled"]
+    ]);
+    const status = statuses.get(data.status || "");
+    if (!status || status === "done" && !videoUrl(data)) badResponse();
+    return {
+      id: taskId(data),
+      status,
+      preset: input?.preset || "",
+      prompt: input?.prompt || "",
+      workflow_id: "",
+      width: null,
+      height: null,
+      seconds: input ? input.seconds ?? 15 : null,
+      sampler_steps: null,
+      interpolate: null,
+      progress: "",
+      error: status === "failed" ? "RunningHub 生成失败，请到官网核对任务" + shortCode(data.errorCode) : "",
+      has_video: status === "done",
+      has_poster: false,
+      created_at: input ? (/* @__PURE__ */ new Date()).toISOString() : "",
+      started_at: "",
+      finished_at: "",
+      client_request_id: ""
+    };
+  }
+  async function query(key, id) {
+    if (typeof id !== "string" || !/^rh_[A-Za-z0-9_-]{1,61}$/.test(id))
+      throw new H3ApiError(409, "h3_account_mismatch", "请切换回创建此任务时使用的接口。");
+    const data = await send(key, "/openapi/v2/query", { taskId: id.slice(3) });
+    if (taskId(data) !== id) badResponse();
+    return data;
+  }
+  async function getJob(key, id) {
+    return jobOf(await query(key, id));
+  }
+  function unsupportedCancel() {
+    throw new H3ApiError(409, "rh_no_cancel", "当前 RunningHub 标准模型未接入取消接口，请到官网核对任务。");
+  }
+  async function media(key, id, kind, range, method = "GET", ifRange) {
+    if (kind === "poster") throw new H3ApiError(404, "no_poster", "该成片没有封面");
+    const data = await query(key, id);
+    if (!jobOf(data).has_video) throw new H3ApiError(409, "video_not_ready", "成片尚未就绪");
+    let target = assertSafeExternalImageUrl(videoUrl(data));
+    const headers = new Headers();
+    if (range) headers.set("Range", range);
+    if (range && ifRange) headers.set("If-Range", ifRange);
+    const options = { headers, redirect: "manual", signal: AbortSignal.timeout(12e4) };
+    for (let hop = 0; hop < 5; hop++) {
+      let res = await fetch(target.href, { ...options, method });
+      if (method === "HEAD" && [403, 404, 405, 501].includes(res.status)) {
+        await res.body?.cancel();
+        res = await fetch(target.href, options);
+      }
+      if (res.status === 416 || res.ok && isMediaType("video", res.headers.get("Content-Type"))) return res;
+      await res.body?.cancel();
+      const location = res.headers.get("Location");
+      if (!location || ![301, 302, 303, 307, 308].includes(res.status)) break;
+      target = assertSafeExternalImageUrl(new URL(location, target).href);
+    }
+    throw new H3ApiError(502, "rh_media", "无法读取 RunningHub 成片，请核对官网记录或链接有效期。");
+  }
+  var recent = /* @__PURE__ */ new Map();
+  async function digest(...parts) {
+    const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(parts)));
+    return Array.from(new Uint8Array(bytes), (x) => x.toString(16).padStart(2, "0")).join("");
+  }
+  async function receiptKey(key, requestId) {
+    return "runninghub/requests/" + await digest(key, requestId);
+  }
+  async function readReceipt(name, bucket) {
+    if (!bucket) return recent.get(name);
+    const saved = await bucket.get(name);
+    return saved ? await new Response(saved.body).json() : void 0;
+  }
+  async function lookup(key, requestId, bucket) {
+    const receipt = await readReceipt(await receiptKey(key, requestId), bucket);
+    return { supported: Boolean(bucket || receipt), job: receipt?.id ? await getJob(key, receipt.id) : null };
+  }
+  async function create(key, input, requestId, bucket) {
+    const { path, body } = submission(input);
+    const name = await receiptKey(key, requestId);
+    const receipt = { fingerprint: await digest(path, JSON.stringify(body)) };
+    const reserved = bucket ? await bucket.put(name, JSON.stringify(receipt), { onlyIf: { etagDoesNotMatch: "*" } }) : !recent.has(name);
+    if (!reserved) {
+      const old = await readReceipt(name, bucket);
+      if (old && old.fingerprint !== receipt.fingerprint) invalid("请为新的生成任务使用新的请求标识。");
+      if (!old?.id) throw new H3ApiError(409, "rh_uncertain", "这次提交可能已受理，请先核对 RunningHub 任务记录，避免重复付费。");
+      const job2 = await getJob(key, old.id);
+      return { job: { ...job2, prompt: input.prompt || "", preset: input.preset || "", seconds: input.seconds ?? 15 }, replayed: true };
+    }
+    if (!bucket) {
+      if (recent.size >= 256) recent.delete(recent.keys().next().value);
+      recent.set(name, receipt);
+    }
+    let job;
+    try {
+      job = jobOf(await send(key, path, body), input);
+    } catch (e) {
+      if (e instanceof H3ApiError && ["provider_rejected", "invalid_card", "rh_busy"].includes(e.code)) {
+        if (bucket) await bucket.delete(name);
+        else recent.delete(name);
+        throw e;
+      }
+      throw new H3ApiError(502, "rh_uncertain", "暂时无法确认 RunningHub 是否已接单，请先到官网核对任务，避免重复付费。");
+    }
+    receipt.id = String(job.id);
+    if (bucket) await bucket.put(name, JSON.stringify(receipt)).catch(() => void 0);
+    return { job, replayed: false };
+  }
+
+  // rp:video-client
+  function fetchH3Presets2(...args) {
+    return args[0] === base ? presets(args[1], Boolean(args[2] || args[3])) : fetchH3Presets(...args);
+  }
+  function uploadH3Asset2(...args) {
+    const [base2, key, asset] = args;
+    return base2 === base ? upload(key, asset.filename, () => asset.file.size, asset.file) : uploadH3Asset(...args);
+  }
+  function createH3Job2(...args) {
+    return args[0] === base ? create(args[1], args[2], args[3]) : createH3Job(...args);
+  }
+  function getH3Job2(...args) {
+    return args[0] === base ? getJob(args[1], args[2]) : getH3Job(...args);
+  }
+  async function cancelH3Job2(...args) {
+    return args[0] === base ? unsupportedCancel() : cancelH3Job(...args);
+  }
+  function fetchH3Media2(...args) {
+    const [base2, key, id, kind, , range, method, ifRange] = args;
+    return base2 === base ? media(key, id, kind, range, method, ifRange) : fetchH3Media(...args);
+  }
+
   // src/providers.ts
   var MiB = 1024 * 1024;
   function fail(message, status = 400, code = "studio_invalid") {
@@ -3550,20 +3897,20 @@ var RPFilmStudio = (() => {
     if (!text && !optional || text.length > max || text.includes("\0")) fail(label + "缺失或过长");
     return text;
   }
-  function sameSiteHost(target, origin) {
-    if (target.origin === origin) return true;
+  function sameSiteHost(target, origin2) {
+    if (target.origin === origin2) return true;
     const host = target.hostname.toLowerCase().replace(/\.$/, "");
-    const siteHost = new URL(origin).hostname.toLowerCase().replace(/\.$/, "");
+    const siteHost = new URL(origin2).hostname.toLowerCase().replace(/\.$/, "");
     return Boolean(host && host === siteHost);
   }
-  function provider(value, origin, listing = false) {
+  function provider(value, origin2, listing = false) {
     const v = obj(value);
     const kind = v.kind;
     if (kind !== "chat" && kind !== "gpt" && kind !== "seedream") fail("请选择接口协议");
     const raw = field(v.url, 768, "接口地址");
     if (/[?#\\]/.test(raw)) fail("地址不能包含查询参数或片段");
     const u = assertSafeExternalImageUrl(raw);
-    if (sameSiteHost(u, origin)) fail("第三方接口不能指向本站");
+    if (sameSiteHost(u, origin2)) fail("第三方接口不能指向本站");
     let root = u.pathname.replace(/\/+$/, "").replace(/\/(?:chat\/completions|models|images\/(?:generations|edits))$/i, "");
     if (!root && /^ark\.[a-z0-9-]+\.volces\.com$/i.test(u.hostname)) root = "/api/v3";
     else if (!/\/(?:v\d+(?:beta)?(?:\/openai)?|openai)$/i.test(root) && !/\/(?:chat\/completions|models|images\/(?:generations|edits))\/?$/i.test(u.pathname))
@@ -3641,7 +3988,7 @@ var RPFilmStudio = (() => {
       return fail("上游未返回 JSON，请确认 API 根地址", 502);
     }
   }
-  async function models(p) {
+  async function models2(p) {
     const data = await jsonFrom(await call(p, "/models"), 2 * MiB);
     const list = Array.isArray(data) ? data : obj(data).data ?? obj(data).models;
     if (!Array.isArray(list)) fail("目录格式不兼容，可手填模型 ID", 502);
@@ -3686,7 +4033,7 @@ var RPFilmStudio = (() => {
       fail("分镜内容缺失或超长", 502);
     return reply.trim();
   }
-  async function generate(p, prompt, refs, vertical, origin) {
+  async function generate(p, prompt, refs, vertical, origin2) {
     if (p.kind === "chat") fail("请选择图片协议");
     if (refs.length > 4 || refs.reduce((sum, img) => sum + img.size, 0) > 12 * MiB)
       fail("编辑最多 4 张输入图，合计不超过 12 MiB");
@@ -3724,7 +4071,7 @@ var RPFilmStudio = (() => {
       let raw = entry.url;
       for (let i = 0; i < 4; i++) {
         const target = assertSafeExternalImageUrl(raw);
-        if (sameSiteHost(target, origin)) fail("拒绝回源到本站");
+        if (sameSiteHost(target, origin2)) fail("拒绝回源到本站");
         const res = await fetch(target.href, { redirect: "manual", signal: AbortSignal.timeout(35e3) });
         if (res.ok) return readImage(res);
         await res.body?.cancel();
@@ -3768,7 +4115,7 @@ var RPFilmStudio = (() => {
   }
   async function putStreamToR2Multipart(bucket, key, stream, contentType, maxBytes) {
     const reader = stream.getReader();
-    let upload;
+    let upload2;
     const uploadedParts = [];
     const part = new Uint8Array(MULTIPART_CHUNK_BYTES);
     let pendingSize = 0;
@@ -3776,8 +4123,8 @@ var RPFilmStudio = (() => {
     let partNumber = 1;
     const flushPart = async () => {
       if (pendingSize === 0) return;
-      upload ??= await bucket.createMultipartUpload(key, { httpMetadata: { contentType } });
-      const uploaded = await upload.uploadPart(partNumber++, part.subarray(0, pendingSize));
+      upload2 ??= await bucket.createMultipartUpload(key, { httpMetadata: { contentType } });
+      const uploaded = await upload2.uploadPart(partNumber++, part.subarray(0, pendingSize));
       pendingSize = 0;
       uploadedParts.push(uploaded);
     };
@@ -3799,14 +4146,14 @@ var RPFilmStudio = (() => {
         }
       }
       if (!totalBytes) throw new H3ApiError(502, "empty_media", "H3 返回的媒体为空");
-      if (!upload) {
+      if (!upload2) {
         await bucket.put(key, part.subarray(0, pendingSize), { httpMetadata: { contentType } });
         return;
       }
       await flushPart();
-      await upload.complete(uploadedParts);
+      await upload2.complete(uploadedParts);
     } catch (error) {
-      await upload?.abort().catch(() => void 0);
+      await upload2?.abort().catch(() => void 0);
       throw error;
     } finally {
       await reader.cancel().catch(() => void 0);
@@ -3904,11 +4251,11 @@ var RPFilmStudio = (() => {
       return fail("需要 JSON 请求");
     }
   }
-  async function digest(s) {
+  async function digest2(s) {
     return new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(s)));
   }
   async function vaultKey(secret) {
-    return crypto.subtle.importKey("raw", await digest(secret), "AES-GCM", false, ["encrypt", "decrypt"]);
+    return crypto.subtle.importKey("raw", await digest2(secret), "AES-GCM", false, ["encrypt", "decrypt"]);
   }
   async function lock(c, id, s) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -3984,26 +4331,26 @@ var RPFilmStudio = (() => {
     if (blobs.reduce((n, b) => n + b.size, 0) > 8 * MiB) fail("输入参考图总计不能超过 8 MiB");
     return blobs;
   }
-  function imageProvider(raw, origin) {
-    const p = provider(raw, origin);
+  function imageProvider(raw, origin2) {
+    const p = provider(raw, origin2);
     if (p.kind === "chat") fail("需要选择图片协议");
     return p;
   }
-  async function createFilm(c, owner, body, base, card) {
+  async function createFilm(c, owner, body, base2, card) {
     const id = body.id;
     if (!validId(id)) fail("需要稳定的项目编号");
     const prior = await c.db.prepare("SELECT id FROM films WHERE id=? AND owner=?").bind(id, owner).first();
     if (prior) return json({ id, replay: true });
-    if (!card || !base) fail("请先设置 H3 接口和卡密");
+    if (!card || !base2) fail("请先设置 H3 接口和卡密");
     const n = Number(body.seconds), length = Number(body.length);
     if (![15, 30].includes(n) || !Number.isInteger(length) || length < n || length > 300 || length % n)
       fail("时长须为单段时长的整数倍，最长 300 秒");
-    const presets = await fetchH3Presets(base, card, true, true);
-    const preset = presets.presets.find((x) => x.name === body.preset && x.available && x.inputKind === "text");
+    const presets2 = await fetchH3Presets2(base2, card, true, true);
+    const preset = presets2.presets.find((x) => x.name === body.preset && x.available && x.inputKind === "text");
     if (!preset || !(preset.durations.length ? preset.durations : [preset.defaultSeconds]).includes(n))
       fail("实时 H3 预设不支持计划时长，请刷新后重选");
     const portrait = (x) => x.width && x.height ? x.width < x.height : x.name.includes("portrait");
-    const secondary = body.shortPreset ? presets.presets.find((x) => x.name === body.shortPreset && x.available && x.inputKind === "text") : void 0;
+    const secondary = body.shortPreset ? presets2.presets.find((x) => x.name === body.shortPreset && x.available && x.inputKind === "text") : void 0;
     if (body.shortPreset && (!secondary || length !== 300 || n !== 30 || portrait(secondary) !== portrait(preset) || !(secondary.durations.length ? secondary.durations : [secondary.defaultSeconds]).includes(15)))
       fail("混合节奏需要同方向的 30 秒、15 秒预设，且总时长为 5 分钟");
     const durations = secondary ? [30, 30, 30, 30, 15, 15, 15, 15, 15, 15, 15, 15, 30, 30] : Array(length / n).fill(n);
@@ -4018,7 +4365,7 @@ var RPFilmStudio = (() => {
       fail("参考图或接拍帧超出预设容量，请减少素材或关闭接拍");
     if (body.authorize !== true) fail("请确认后台授权及请求上限");
     const expires = currentTime() + 7 * 864e5;
-    const secret = { base, card, expires };
+    const secret = { base: base2, card, expires };
     if (!supplied || body.validate === true) {
       secret.chat = provider(body.chat, c.origin);
       if (secret.chat.kind !== "chat") fail("请选择分镜模型");
@@ -4085,7 +4432,7 @@ var RPFilmStudio = (() => {
       mode,
       reviewAfter: mode === "sample" ? Math.min(2, clips.length) : mode === "review" ? 1 : 0,
       validate: body.validate === true,
-      source: new URL(base).host,
+      source: new URL(base2).host,
       model: secret.chat?.model || "",
       drawing: secret.image?.model || "",
       expires
@@ -4202,7 +4549,7 @@ var RPFilmStudio = (() => {
       await save(c, r, p, active, wait, false, !active);
       return json({ phase, id: r.id });
     }
-    async function media(task, files, index, optional = false) {
+    async function media2(task, files, index, optional = false) {
       hold(p, task, task === "frame" ? "正在提取第 " + (index + 1) + " 段的接拍帧" : "正在合成 MP4");
       await save(c, r, p, true, 0, true);
       return json({
@@ -4222,7 +4569,7 @@ var RPFilmStudio = (() => {
       if (r.control === "cancel") {
         if (p.job) {
           const s = await unlock(c, r);
-          const result = await cancelH3Job(s.base, s.card, p.job.id);
+          const result = await cancelH3Job2(s.base, s.card, p.job.id);
           if (result.status !== "cancelled" && result.status !== "failed")
             return await done("error", "上游尚未确认取消，请继续查询或稍后重试", false);
           p.log[p.log.length - 1].status = result.status;
@@ -4232,7 +4579,7 @@ var RPFilmStudio = (() => {
       }
       if (p.job) {
         const j = p.job, s = await unlock(c, r), clip = p.clips[j.clip];
-        const job = await getH3Job(s.base, s.card, j.id);
+        const job = await getH3Job2(s.base, s.card, j.id);
         if (job.client_request_id && job.client_request_id !== p.log[p.log.length - 1].key) {
           return await done("error", "上游任务标识发生变化，已停止读取以避免串片", false);
         }
@@ -4259,7 +4606,7 @@ var RPFilmStudio = (() => {
         await putMediaResponseToR2(
           c.bucket,
           prefix(r) + key,
-          await fetchH3Media(s.base, s.card, j.id, "video"),
+          await fetchH3Media2(s.base, s.card, j.id, "video"),
           "video",
           256 * MiB
         );
@@ -4373,7 +4720,7 @@ var RPFilmStudio = (() => {
         const clip = p.clips[i], take = selected(clip);
         if (take) {
           if (clip.stale) return await done("review", "第 " + (i + 1) + " 段依赖旧尾帧，请选择保留或重拍", false);
-          if (needsFrame(p, i)) return await media("frame", [take.key], i, !frameRequired(p, i));
+          if (needsFrame(p, i)) return await media2("frame", [take.key], i, !frameRequired(p, i));
           if (p.validate && !take.checked && take.tail) {
             const s2 = await unlock(c, r), frames = [];
             if (i && selected(p.clips[i - 1]).tail)
@@ -4404,7 +4751,7 @@ var RPFilmStudio = (() => {
         const images = [];
         for (const key of b.refs) {
           const file2 = await loadImage(c, r, key);
-          const asset = await uploadH3Asset(s.base, s.card, {
+          const asset = await uploadH3Asset2(s.base, s.card, {
             file: file2,
             filename: "reference." + file2.type.split("/")[1],
             kind: "image"
@@ -4412,7 +4759,7 @@ var RPFilmStudio = (() => {
           images.push(asset.ref);
         }
         const requestKey = await reserve(c, r, p, "video", i);
-        const { job } = await createH3Job(
+        const { job } = await createH3Job2(
           s.base,
           s.card,
           { preset: clip.preset, prompt: b.prompt, seconds: clip.seconds, ...images.length ? { images } : {} },
@@ -4422,7 +4769,7 @@ var RPFilmStudio = (() => {
         settle(p, "accepted", job.id);
         return await done("waiting", "第 " + (i + 1) + " 段已接单", true, job.status === "done" ? 0 : 1e4);
       }
-      return await media(
+      return await media2(
         "export",
         p.clips.map((x) => selected(x).key),
         -1
@@ -4476,7 +4823,7 @@ var RPFilmStudio = (() => {
       if (op === "link" && p.pending.kind === "video" && isH3JobId(b.job)) {
         const i2 = p.pending.clip, values = bindings(p, i2);
         const s = await unlock(c, r);
-        const job = await getH3Job(s.base, s.card, b.job);
+        const job = await getH3Job2(s.base, s.card, b.job);
         if (job.client_request_id && job.client_request_id !== p.pending.key || job.prompt !== values.prompt || job.preset !== p.clips[i2].preset || p.log.some((x) => String(x.job) === String(b.job)))
           fail("任务与当前分镜不符，无法关联");
         p.job = { id: b.job, clip: i2, ...values, since: currentTime() };
@@ -4625,12 +4972,12 @@ var RPFilmStudio = (() => {
     }
     if (p.phase !== "export") fail("当前任务不可合片");
     if (op === "begin") {
-      const upload2 = await c.bucket.createMultipartUpload(dst, { httpMetadata: { contentType: "video/mp4" } });
-      return json({ uploadId: upload2.uploadId });
+      const upload3 = await c.bucket.createMultipartUpload(dst, { httpMetadata: { contentType: "video/mp4" } });
+      return json({ uploadId: upload3.uploadId });
     }
-    const upload = c.bucket.resumeMultipartUpload(dst, field(request.headers.get("X-Upload-Id"), 2048, "上传标识"));
+    const upload2 = c.bucket.resumeMultipartUpload(dst, field(request.headers.get("X-Upload-Id"), 2048, "上传标识"));
     if (op === "abort") {
-      await upload.abort();
+      await upload2.abort();
       return json({ ok: true });
     }
     if (op === "part" && request.body) {
@@ -4644,7 +4991,7 @@ var RPFilmStudio = (() => {
         () => new H3ApiError(413, "part_too_large", "分片超出上限")
       );
       if (!data.size) fail("分片为空");
-      const part = await upload.uploadPart(number, await data.arrayBuffer());
+      const part = await upload2.uploadPart(number, await data.arrayBuffer());
       return json(part);
     }
     if (op === "finish") {
@@ -4652,7 +4999,7 @@ var RPFilmStudio = (() => {
       if (b.frames !== p.totalSeconds * 24 || !Array.isArray(b.parts) || !b.parts.length || b.parts.length > 256)
         fail("成片帧数或文件分片无效");
       const parts = b.parts.map((x, i) => ({ partNumber: i + 1, etag: field(obj(x).etag, 200, "分片校验值") }));
-      await upload.complete(parts);
+      await upload2.complete(parts);
       p.exports.push({ file: lease, clips: p.clips.map((x) => selected(x).key), at: currentTime() });
       p.master = lease;
       hold(p, "done", "整片已完成，可播放或下载");
@@ -4661,20 +5008,20 @@ var RPFilmStudio = (() => {
     }
     return fail("操作不存在", 404);
   }
-  async function studio(request, env, base = "", card = "") {
-    const { pathname, origin } = new URL(request.url);
+  async function studio(request, env, base2 = "", card = "") {
+    const { pathname, origin: origin2 } = new URL(request.url);
     const path = pathname.slice("/__h3/api/studio/".length);
     const post = request.method === "POST";
     if (!env.ACCESS_TOKEN?.trim()) fail("站点需设置 RP_SYNC_PASSWORD 或 H3_ACCESS_TOKEN 才能使用第三方转发及长片", 403);
-    if (path === "models" && post) return json(await models(provider(await readBody(request), origin, true)));
+    if (path === "models" && post) return json(await models2(provider(await readBody(request), origin2, true)));
     if (path === "image" && post) {
       const body = await readBody(request, 12 * MiB);
       const image = await generate(
-        imageProvider(body, origin),
+        imageProvider(body, origin2),
         field(body.prompt, 12e3, "图片描述"),
         pictureInputs(body.refs),
         body.vertical === true,
-        origin
+        origin2
       );
       return new Response(image, {
         headers: {
@@ -4685,7 +5032,7 @@ var RPFilmStudio = (() => {
       });
     }
     if (!studioReady(env)) fail("长片需配置 D1、R2、STUDIO_SECRET 和 RUNNER_TOKEN", 503);
-    const c = { db: env.STUDIO_DB, bucket: env.H3_MEDIA, secret: env.STUDIO_SECRET, origin };
+    const c = { db: env.STUDIO_DB, bucket: env.H3_MEDIA, secret: env.STUDIO_SECRET, origin: origin2 };
     if (path.startsWith("runner/")) {
       if (!await constantTimeEqual(request.headers.get("X-Runner-Token") ?? "", env.RUNNER_TOKEN))
         fail("后台认证失败", 403);
@@ -4693,18 +5040,18 @@ var RPFilmStudio = (() => {
     }
     const cookie = readCookieValue(request.headers.get("Cookie"), "__h3_studio");
     const token = cookie && /^[a-f0-9-]{72}$/.test(cookie) ? cookie : uuid() + uuid();
-    const owner = Array.from(await digest(token), (x) => x.toString(16).padStart(2, "0")).join("");
+    const owner = Array.from(await digest2(token), (x) => x.toString(16).padStart(2, "0")).join("");
     if (path === "projects" && request.method === "GET") {
       const rows = await c.db.prepare(
         "SELECT id,rev,active,updated,control,json_extract(spec,'$.title') title,json_extract(spec,'$.phase') phase FROM films WHERE owner=? ORDER BY updated DESC LIMIT 100"
       ).bind(owner).all();
       const health = await c.db.prepare("SELECT ping FROM studio_health WHERE id=1").first();
       return json({ items: rows.results, online: Boolean(health && currentTime() - health.ping < 48e4) }, 200, {
-        "Set-Cookie": "__h3_studio=" + token + "; Max-Age=31536000; HttpOnly; SameSite=Strict; Path=/__h3" + (origin.startsWith("https:") ? "; Secure" : "")
+        "Set-Cookie": "__h3_studio=" + token + "; Max-Age=31536000; HttpOnly; SameSite=Strict; Path=/__h3" + (origin2.startsWith("https:") ? "; Secure" : "")
       });
     }
     if (!cookie || cookie !== token) fail("请先刷新项目列表", 403);
-    if (path === "projects" && post) return createFilm(c, owner, await readBody(request, 12 * MiB), base, card);
+    if (path === "projects" && post) return createFilm(c, owner, await readBody(request, 12 * MiB), base2, card);
     const [root, id, op, key] = path.split("/");
     if (root !== "projects" || !validId(id)) fail("项目不存在", 404);
     const r = await readRow(c, id, owner), p = manifest(r);

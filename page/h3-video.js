@@ -1240,17 +1240,25 @@
                   <span class="conn-src" id="conn-src"></span>
                 </div>
                 <div class="row">
-                  <button class="btn sm" id="edit-conn" type="button">修改</button>
+                  <button class="btn sm" id="edit-conn" type="button">切换 / 修改</button>
                   <button class="btn sm danger" id="clear-conn" type="button" hidden>清除</button>
                 </div>
               </div>
               <div id="conn-editor" style="display:grid;gap:8px;">
                 <div class="field">
+                  <label for="h3-provider">视频服务</label>
+                  <select id="h3-provider">
+                    <option value="h3">H3 · 接口地址和卡密</option>
+                    <option value="runninghub">RunningHub · 官方 API Key</option>
+                  </select>
+                  <span class="hint" id="rh-hint" hidden>直连 www.runninghub.cn。验证仅查询账户，生成视频按官方标准计费。</span>
+                </div>
+                <div class="field" id="h3-base-field">
                   <label for="h3-base-url">H3 接口地址</label>
                   <input id="h3-base-url" type="url" placeholder="https://your-h3-api.example" autocomplete="off">
                 </div>
                 <div class="field">
-                  <label for="h3-card-code">H3 密钥 / 卡密</label>
+                  <label for="h3-card-code" id="h3-key-label">H3 密钥 / 卡密</label>
                   <input id="h3-card-code" type="password" placeholder="粘贴你的 H3 卡密（仅存当前浏览器）" autocomplete="off">
                 </div>
                 <div class="row">
@@ -1756,6 +1764,9 @@
   const connHost = $("#conn-host");
   const connSrc = $("#conn-src");
   const connEditor = $("#conn-editor");
+  const providerSelect = $("#h3-provider");
+  const runningHub = () => status?.provider === "runninghub";
+  let connectionRevision = 0;
   const baseUrlInput = $("#h3-base-url");
   const cardInput = $("#h3-card-code");
   const saveConnBtn = $("#save-conn");
@@ -2018,7 +2029,7 @@
 
   function isDefinitiveNonChargeError(error) {
     if (!error || typeof error !== "object") return false;
-    if (["h3_auth_failed", "card_not_configured", "invalid_h3_config", "invalid_job", "invalid_json", "invalid_idempotency_key"].includes(error.code)) {
+    if (["provider_rejected", "rh_busy", "invalid_card", "h3_auth_failed", "card_not_configured", "invalid_h3_config", "invalid_job", "invalid_json", "invalid_idempotency_key"].includes(error.code)) {
       return true;
     }
     return Number.isInteger(error.status) && error.status >= 400 && error.status < 500 &&
@@ -2074,19 +2085,43 @@
     try { return new URL(rawUrl).host; } catch { return rawUrl || ""; }
   }
 
+  function syncProviderFields() {
+    const rh = providerSelect.value === "runninghub";
+    $("#h3-base-field").hidden = rh;
+    baseUrlInput.disabled = rh;
+    $("#rh-hint").hidden = !rh;
+    $("#h3-key-label").textContent = rh ? "RunningHub API Key" : "H3 密钥 / 卡密";
+    const saved = rh ? status?.runninghubConfigured : (status?.h3Local || (!runningHub() && status?.cardSource === "local"));
+    cardInput.placeholder = saved ? "已保存，留空可继续使用" : rh ? "粘贴 RunningHub API Key" : "粘贴你的 H3 卡密";
+  }
+  function resetProviderEditor() {
+    providerSelect.value = runningHub() ? "runninghub" : "h3";
+    baseUrlInput.value = status?.h3BaseUrl ?? (runningHub() ? "" : status?.baseUrl || status?.defaultBaseUrl || "");
+    cardInput.value = "";
+    syncProviderFields();
+  }
+  providerSelect.addEventListener("change", () => {
+    cardInput.value = "";
+    syncProviderFields();
+    showNotice("");
+    renderComposer();
+    cardInput.focus();
+  });
+
   function renderConnBox() {
     const configured = Boolean(status?.cardConfigured);
     const showEditor = editingConn || !configured;
     connSummary.hidden = showEditor;
     connEditor.hidden = !showEditor;
     cancelConnBtn.hidden = !configured;
-    clearConnBtn.hidden = status?.cardSource !== "local";
+    clearConnBtn.hidden = status?.cardSource !== "local" && !status?.runninghubConfigured;
     const activeBase = status?.baseUrl || status?.defaultBaseUrl || "";
-    if (!baseUrlInput.value.trim() && activeBase) baseUrlInput.value = activeBase;
+    if (!showEditor) resetProviderEditor();
+    else syncProviderFields();
     if (configured) {
-      connHost.textContent = "已连接 " + shortHost(activeBase);
+      connHost.textContent = "已连接 " + (runningHub() ? "RunningHub" : shortHost(activeBase));
       connSrc.textContent = status.cardSource === "local" ? "本地配置" : "服务端默认";
-      connPill.textContent = shortHost(activeBase);
+      connPill.textContent = runningHub() ? "RunningHub" : shortHost(activeBase);
       connPill.classList.add("ok");
       connPill.hidden = false;
     } else {
@@ -2190,7 +2225,7 @@
       try { localStorage.setItem(STORAGE_KEYS.presetsCache, JSON.stringify({ at: Date.now(), presets: allPresets })); } catch {}
     }
     const mobilePreset = matchMedia("(max-width: 639px)").matches &&
-      presetChoices.find((item) => ["standard_portrait", "easy_15_portrait"].includes(item.name));
+      presetChoices.find((item) => ["standard_portrait", "easy_15_portrait", "rh_minimax_h3_portrait"].includes(item.name));
     const fallback = (mobilePreset || presetChoices[0])?.name || "";
     const prev = preferredPreset || presetInput.value;
     const hasPrevious = presetChoices.some((item) => item.name === prev);
@@ -2217,31 +2252,46 @@
   }
 
   async function saveConnection() {
+    if (saveConnBtn.disabled || submitting) return;
+    const rh = providerSelect.value === "runninghub";
     const baseUrl = baseUrlInput.value.trim();
     const cardCode = cardInput.value.trim();
     const defaultBase = status?.defaultBaseUrl || "";
-    if (!baseUrl && !defaultBase) {
+    if (!rh && !baseUrl && !defaultBase) {
       showNotice("请先填写 H3 接口地址。", true);
       baseUrlInput.focus();
       return;
     }
     const norm = (u) => u.replace(/\/+$/, "").replace(/\/(?:api\/v1|v1)$/i, "").toLowerCase();
-    const switchingToCustom = Boolean(baseUrl && (!defaultBase || norm(baseUrl) !== norm(defaultBase)));
-    if (!cardCode && (!status?.cardConfigured || (switchingToCustom && status?.cardSource !== "local"))) {
-      showNotice(switchingToCustom ? "使用自定义 H3 接口地址时请填写对应的 H3 卡密。" : "请先粘贴 H3 卡密。", true);
+    const savedBase = status?.h3BaseUrl ?? (runningHub() ? "" : status?.baseUrl || defaultBase);
+    const hasSavedCard = status?.h3Local || (!runningHub() && status?.cardSource === "local");
+    const canReuse = rh ? status?.runninghubConfigured :
+      (hasSavedCard && (!runningHub() || norm(baseUrl || defaultBase) === norm(savedBase))) ||
+      (!hasSavedCard && status?.serverCardConfigured && norm(baseUrl || defaultBase) === norm(defaultBase));
+    if (!cardCode && !canReuse) {
+      showNotice(rh ? "请填写 RunningHub API Key。" : "使用自定义 H3 接口地址时请填写对应的 H3 卡密。", true);
       cardInput.focus();
       return;
     }
+    providerSelect.disabled = cardInput.disabled = cancelConnBtn.disabled = true;
+    baseUrlInput.disabled = true;
     saveConnBtn.disabled = true;
     saveConnBtn.textContent = "正在验证…";
     showNotice("");
     try {
-      const res = await post("/config", { baseUrl, ...(cardCode ? { cardCode } : {}) });
+      const res = await post("/config", rh
+        ? { provider: "runninghub", ...(cardCode ? { apiKey: cardCode } : {}) }
+        : { baseUrl, ...(cardCode ? { cardCode } : {}) });
+      connectionRevision++;
       cardInput.value = "";
       editingConn = false;
       const prevScope = currentAccountScope();
       status = {
         ...status,
+        provider: res.provider || "h3",
+        runninghubConfigured: Boolean(res.runninghubConfigured),
+        h3Local: res.h3Local,
+        h3BaseUrl: res.h3BaseUrl,
         cardConfigured: Boolean(res.cardConfigured),
         cardSource: res.cardSource,
         baseUrl: res.baseUrl,
@@ -2267,21 +2317,29 @@
     } catch (error) {
       showNotice(error.message, true);
     } finally {
+      providerSelect.disabled = cardInput.disabled = cancelConnBtn.disabled = false;
+      syncProviderFields();
       saveConnBtn.disabled = false;
       saveConnBtn.textContent = "测试并保存";
     }
   }
 
   async function clearConnection() {
+    if (submitting || (status?.runninghubConfigured && !confirm("清除本浏览器保存的 RunningHub API Key 和 H3 配置？历史成片将保留。"))) return;
     clearConnBtn.disabled = true;
     showNotice("");
     try {
       const res = await request("/config", { method: "DELETE" });
+      connectionRevision++;
       cardInput.value = "";
       editingConn = false;
       stopPolling();
       status = {
         ...status,
+        provider: res.provider || "h3",
+        runninghubConfigured: Boolean(res.runninghubConfigured),
+        h3Local: res.h3Local,
+        h3BaseUrl: res.h3BaseUrl,
         cardConfigured: Boolean(res.cardConfigured),
         cardSource: res.cardSource,
         baseUrl: res.baseUrl,
@@ -2289,7 +2347,7 @@
         serverCardConfigured: Boolean(res.serverCardConfigured),
         accountScope: res.accountScope ?? ""
       };
-      baseUrlInput.value = res.baseUrl || res.defaultBaseUrl || "";
+      resetProviderEditor();
       allPresets = [];
       presetChoices = [];
       presetInput.replaceChildren();
@@ -2322,8 +2380,7 @@
   });
   editConnBtn.addEventListener("click", () => {
     editingConn = true;
-    baseUrlInput.value = status?.baseUrl || status?.defaultBaseUrl || "";
-    cardInput.value = "";
+    resetProviderEditor();
     renderConnBox();
     cardInput.focus();
   });
@@ -2331,6 +2388,7 @@
     editingConn = false;
     cardInput.value = "";
     renderConnBox();
+    renderComposer();
   });
 
   function showAccess() {
@@ -2407,7 +2465,9 @@
     if (presetRequest) return presetRequest;
     const hadPresets = presetChoices.length > 0;
     if (!hadPresets) submit.textContent = "正在加载预设…";
+    const revision = connectionRevision;
     presetRequest = request("/presets").then((data) => {
+      if (revision !== connectionRevision) return;
       const hasPresets = applyPresets(data.presets || [], true);
       if (selectedTab !== "compose") return;
       if (!hasPresets) {
@@ -2815,6 +2875,7 @@
           return;
         }
       } catch {}
+      if (!data && runningHub()) throw new Error("未找到可恢复的 RunningHub 任务，请先查官网记录，核实后再决定是否重新提交。");
       if (!data) {
         data = await post("/jobs", {
           ...entry.payload,
@@ -2974,7 +3035,7 @@
       error: job.error || "",
       preset: job.preset || job.workflow_id || previous?.preset || fallbackPayload?.preset || "",
       workflowId: job.workflow_id || previous?.workflowId || fallbackPayload?.workflow_id || "",
-      prompt: job.prompt ?? previous?.prompt ?? fallbackPayload?.prompt ?? "",
+      prompt: job.prompt || previous?.prompt || fallbackPayload?.prompt || "",
       characterName: data.characterName || job.character_name || previous?.characterName || fallbackCharacter || "",
       createdAt: job.created_at || previous?.createdAt || new Date().toISOString(),
       hasVideo,
@@ -3305,9 +3366,11 @@
 
   function renderGenerateButton(mismatch = segmentDurationMismatch()) {
     const hasCard = Boolean(status?.cardConfigured);
-    submit.disabled = submitting || Boolean(compilation) || !hasCard || !selectedPreset() || hasExcessAssets() || Boolean(mismatch);
-    if (mismatch) submit.textContent = "当前预设不支持 " + mismatch + " 秒，请切预设或拆 15 秒";
-    else if (!presetRequest) submit.textContent = submitting ? "正在提交任务…" : !hasCard ? "请先配置 H3 接口与卡密" : "生成视频";
+    const pendingSwitch = (providerSelect.value === "runninghub") !== runningHub();
+    submit.disabled = submitting || pendingSwitch || Boolean(compilation) || !hasCard || !selectedPreset() || hasExcessAssets() || Boolean(mismatch);
+    if (pendingSwitch) submit.textContent = "请先测试并保存连接";
+    else if (mismatch) submit.textContent = "当前预设不支持 " + mismatch + " 秒，请切预设或拆 15 秒";
+    else if (!presetRequest) submit.textContent = submitting ? "正在提交任务…" : !hasCard ? "请先配置视频服务" : "生成视频";
   }
 
   function resolvePlanDuration(preset) {
@@ -3457,7 +3520,11 @@
     const showV = maxV > 0 || refVideos.length > 0;
     const showA = maxA > 0 || refAudios.length > 0;
     advancedBox.hidden = !preset && !showV && !showA;
-    for (const control of [optInterpolate, optResolution, optSteps]) control.disabled = busy;
+    for (const control of [optInterpolate, optResolution, optSteps]) {
+      control.closest(".field").hidden = runningHub();
+      control.disabled = busy || runningHub();
+      if (runningHub()) control.value = "";
+    }
     if ((refVideos.length > maxV || refAudios.length > maxA) && !advancedBox.open) advancedBox.open = true;
 
     secondsField.hidden = durations.length < 2;
@@ -5555,6 +5622,7 @@
       let key;
       if (matched) {
         key = matched.key;
+        if (runningHub()) { await retryPendingSubmission(matched); return; }
         draftKey = key;
         payload = matched.payload;
         assetMeta = matched.assetMeta || {};
@@ -6002,7 +6070,7 @@
       const localOnlyMismatch = !job.persisted && isJobAccountMismatch(job);
       const promptMsg = localOnlyMismatch
         ? "该任务属于其他 H3 接口/卡密，仅从本地记录移除（不会删除原账号的上游任务），确认移除？"
-        : "删除这条任务及已保存的成片？";
+        : (job.preset?.startsWith("rh_") ? "仅删除本站记录与成片，RunningHub 官网任务仍会继续。确认删除？" : "删除这条任务及已保存的成片？");
       if (!confirm(promptMsg)) return;
       if (localOnlyMismatch) {
         removeJob(job.id);
@@ -6246,7 +6314,7 @@
       }, "next-part");
       if (findUpscalePreset()) actionButton("超分", "", () => runJobAction(job, "upscale"));
     }
-    if (active(job)) actionButton("取消", "danger", () => runJobAction(job, "cancel"), "cancel", accountMismatch);
+    if (active(job) && !job.preset?.startsWith("rh_")) actionButton("取消", "danger", () => runJobAction(job, "cancel"), "cancel", accountMismatch);
     actionButton("再来一条", "", (button) => recompose(job, button));
     actionButton("删除", "danger", () => runJobAction(job, "delete"));
     card.append(actions);

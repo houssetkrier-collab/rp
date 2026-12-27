@@ -2471,8 +2471,10 @@ async function uploadH3Reference(request, base, card, origin) {
             throw new H3ApiError(400, 'invalid_upload', '请提供 HTTPS 图片链接和 image 类型');
         }
         if (RPFilmStudio.video.matches(base) && JSON.parse(base.slice(6)).provider === "luma") {
-            const url = assertSafeExternalImageUrl(imageUrl);
-            if (url.origin === origin) throw new H3ApiError(400, "invalid_job", "请使用外部公开图片链接。");
+            const url = RPFilmStudio.video.safeUrl(imageUrl);
+            if (url.origin === origin || url.hostname.toLowerCase().replace(/\.$/, '') === new URL(origin).hostname.toLowerCase().replace(/\.$/, '')) {
+                throw new H3ApiError(400, "invalid_job", "请使用外部公开图片链接。");
+            }
             return { ref: url.href, name: "reference", size: 0, seconds: null };
         }
         return uploadH3Asset(base, card, { ...await fetchH3ReferenceImage(imageUrl, origin), kind });
@@ -3071,7 +3073,7 @@ export default {
 };
 
 // BEGIN RP FILM STUDIO
-// Generated via scripts/import-studio.mjs from houssetkrier-collab/rph-h3-worker@f21551d3b19bd1ae85d56ea0e7d4de75b756b6e6
+// Generated via scripts/import-studio.mjs from houssetkrier-collab/rph-h3-worker@3e2a134ada98655b0e0c2a348fb9a16cc16c5ccf
 var RPFilmStudio = (() => {
   var __defProp = Object.defineProperty;
   var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -3654,11 +3656,13 @@ var RPFilmStudio = (() => {
     create: () => create,
     defaultSeconds: () => defaultSeconds,
     getJob: () => getJob,
+    inspectJob: () => inspectJob,
     isOfficial: () => isOfficial,
     keyCookie: () => keyCookie,
     lookup: () => lookup,
     media: () => media,
     modeCookie: () => modeCookie,
+    normalizeTaskId: () => normalizeTaskId,
     presets: () => presets,
     readKey: () => readKey,
     unsupportedCancel: () => unsupportedCancel,
@@ -3717,6 +3721,7 @@ var RPFilmStudio = (() => {
       headers,
       redirect: "manual",
       body: upload2 || JSON.stringify(json2),
+      ...boundary || upload2 instanceof ReadableStream ? { duplex: "half" } : {},
       signal: AbortSignal.timeout(upload2 ? 9e4 : 3e4)
     });
     if (!response.ok || !response.body) {
@@ -3844,6 +3849,12 @@ var RPFilmStudio = (() => {
       client_request_id: ""
     };
   }
+  function normalizeTaskId(raw) {
+    const value = raw.trim();
+    const bare = value.startsWith("rh_") ? value.slice(3) : value;
+    if (!/^[A-Za-z0-9_-]{1,61}$/.test(bare)) invalid("RunningHub 任务号格式无效。");
+    return "rh_" + bare;
+  }
   async function query(key, id) {
     if (typeof id !== "string" || !/^rh_[A-Za-z0-9_-]{1,61}$/.test(id))
       throw new H3ApiError(409, "h3_account_mismatch", "请切换回创建此任务时使用的接口。");
@@ -3856,6 +3867,12 @@ var RPFilmStudio = (() => {
   }
   function unsupportedCancel() {
     throw new H3ApiError(409, "rh_no_cancel", "当前 RunningHub 标准模型未接入取消接口，请到官网核对任务。");
+  }
+  async function inspectJob(key, id) {
+    const data = await query(key, id);
+    const job2 = jobOf(data);
+    const url = job2.has_video ? assertSafeExternalImageUrl(videoUrl(data)).href : "";
+    return { job: job2, videoUrl: url };
   }
   async function media(key, id, kind, range, method = "GET", ifRange) {
     if (kind === "poster") throw new H3ApiError(404, "no_poster", "该成片没有封面");
@@ -3922,6 +3939,7 @@ var RPFilmStudio = (() => {
         else recent.delete(name);
         throw e;
       }
+      if (e instanceof H3ApiError && (e.code === "rh_uncertain" || e.code === "video_uncertain")) throw e;
       throw new H3ApiError(502, "rh_uncertain", "暂时无法确认 RunningHub 是否已接单，请先到官网核对任务，避免重复付费。");
     }
     receipt.id = String(job2.id);
@@ -3935,18 +3953,23 @@ var RPFilmStudio = (() => {
     account: () => account,
     cookie: () => cookie,
     create: () => create2,
+    downloadFromQuery: () => downloadFromQuery,
     getJob: () => getJob2,
     imageRef: () => imageRef,
+    inspectJob: () => inspectJob2,
     isPreset: () => isPreset,
     lookup: () => lookup2,
     matches: () => matches,
     media: () => media2,
     models: () => models2,
     names: () => names,
+    normalizeTaskId: () => normalizeTaskId2,
     presets: () => presets2,
     profile: () => profile,
     restore: () => restore,
     route: () => route,
+    safeUrl: () => safeUrl,
+    sourceHost: () => sourceHost,
     supported: () => supported
   });
 
@@ -3965,7 +3988,7 @@ var RPFilmStudio = (() => {
     tencent: { label: "腾讯云 · 混元生视频", url: "https://vclm.tencentcloudapi.com", models: ["SubmitHunyuanToVideoJob"], fixed: true, times: [], path: "/", note: "使用 SecretId 与 SecretKey，官方固定接口。720p 文生视频，时长、比例由服务决定，提示词最多 200 字。" },
     runway: { label: "Runway", url: "https://api.dev.runwayml.com/v1", models: ["gen4.5", "gen4_turbo"], times: [5, 8, 10], path: "/text_to_video", frames: 1, note: "Gen-4.5 支持文生和首帧图生，Gen-4 Turbo 需首帧。" },
     luma: { label: "Luma · Dream Machine", url: "https://api.lumalabs.ai/dream-machine/v1", models: ["ray-2", "ray-flash-2"], times: [5, 9], path: "/generations", frames: 2, links: true, note: "可传首尾帧，参考图只接受公开 HTTPS 图片链接。" },
-    grok: { label: "Grok · /v1/videos/generations", url: "https://api.grok.com/v1", models: ["grok-imagine-video", "grok-imagine-video-1.5", "grok-imagine-video-1.5-lite"], times: [5, 10, 15], path: "/videos/generations", frames: 1, note: "Grok Imagine 或同协议网关，可用单张首帧。" },
+    grok: { label: "Grok · /v1/videos/generations", url: "https://api.x.ai/v1", models: ["grok-imagine-video", "grok-imagine-video-1.5", "grok-imagine-video-1.5-lite"], times: [5, 10, 15], path: "/videos/generations", frames: 1, note: "Grok Imagine 或同协议网关，可用单张首帧。" },
     gemini: { label: "Google Gemini · Omni", url: "https://generativelanguage.googleapis.com/v1beta", models: ["gemini-omni-1.2-flash"], times: [3, 5, 8, 10, 15], path: "/interactions", note: "使用 Interactions 后台任务，支持文生视频。Veo 可选 OpenRouter。" },
     fal: { label: "fal.ai · Queue", url: "https://queue.fal.run", models: ["fal-ai/vidu/q3/text-to-video", "fal-ai/kling-video/v2.6/pro/text-to-video"], times: [5, 10, 15], path: "", note: "填完整模型路径。适用于 prompt、duration、aspect_ratio 文生视频模型。" },
     replicate: { label: "Replicate", url: "https://api.replicate.com/v1", models: ["bytedance/seedance-1-pro", "bytedance/seedance-1-pro-fast"], times: [5, 10], path: "", frames: 1, note: "填写 owner/model，使用官方 predictions 接口，按 Seedance 输入字段提交。" },
@@ -3982,6 +4005,14 @@ var RPFilmStudio = (() => {
   var settingsOf = (base2) => JSON.parse(base2.slice(6));
   var identity = (p) => [p.provider, p.baseUrl, p.model, p.region || ""];
   var account = (base2) => JSON.stringify(identity(settingsOf(base2)));
+  var sourceHost = (base2) => {
+    const p = settingsOf(base2);
+    try {
+      return new URL(p.baseUrl).host || p.provider;
+    } catch {
+      return p.provider;
+    }
+  };
   var isPreset = (name) => names.some((id) => name.startsWith("mp_" + id + "_") && /_(landscape|portrait|auto)$/.test(name));
   var str = (raw) => typeof raw === "string" ? raw.trim() : "";
   var utf8 = (text) => new TextEncoder().encode(text);
@@ -3995,7 +4026,7 @@ var RPFilmStudio = (() => {
   function upstream(message) {
     throw new H3ApiError(502, "video_response", message);
   }
-  function safe(raw) {
+  function safeUrl(raw) {
     let url;
     try {
       url = assertSafeExternalImageUrl(raw);
@@ -4007,6 +4038,7 @@ var RPFilmStudio = (() => {
       invalid2("视频服务不接受内网或 IP 地址。");
     return url;
   }
+  var safe = safeUrl;
   function endpoint(id, raw, origin2) {
     const spec = catalog2[id];
     const value = raw || spec.url;
@@ -4041,7 +4073,7 @@ var RPFilmStudio = (() => {
       invalid2("请填写有效秒数，多个时长用逗号分隔。");
     let frames = spec.frames || 0;
     if (id === "openrouter" && Number.isInteger(body.frames)) frames = Math.max(0, Math.min(frames, body.frames));
-    if (id === "dashscope" && !model.includes("i2v")) frames = 0;
+    if (id === "dashscope" && !/(?:i2v|r2v)/i.test(model)) frames = 0;
     const ratios = (spec.fixed ? ["auto"] : ["16:9", "9:16"]).filter((r) => !Array.isArray(body.ratios) || body.ratios.includes(r));
     if (!ratios.length) invalid2("该模型不提供横屏或竖屏生成，请换一个视频模型。");
     const settings = { provider: id, baseUrl, model, times, frames, ratios };
@@ -4078,6 +4110,7 @@ var RPFilmStudio = (() => {
         durations: p.times,
         defaultSeconds: p.times[0] || 0,
         fixedDuration: spec.fixed === true,
+        linksOnly: spec.links === true,
         description: spec.label + " · " + (p.frames ? p.frames > 1 ? "可选首尾帧" : "可选一张首帧" : "仅文字输入") + (spec.links ? "，仅限公开图片链接" : "") + "。生成按平台计费。"
       };
     });
@@ -4233,9 +4266,10 @@ var RPFilmStudio = (() => {
         return { path, body: { model, content, ratio: first ? "adaptive" : ratio, duration, resolution: "768P" } };
       case "dashscope": {
         const modern = /wan2\.7|wan-?3|kling/i.test(model);
-        if (model.includes("i2v") && !first) invalid2("当前百炼图生视频模型需要一张首帧图。");
-        const input = first && modern ? { prompt, media: [{ type: "first_frame", url: first }] } : { prompt, img_url: first };
-        const parameters = model.includes("kling") ? { duration, ratio, resolution: "720p" } : modern ? { duration, ratio: first ? void 0 : ratio, resolution: "720P" } : first ? { duration, resolution: "720P" } : { duration, size: size.replace("x", "*") };
+        if (/(?:i2v|r2v)/i.test(model) && !first) invalid2("当前百炼图生/参考生视频模型需要一张首帧图。");
+        const mediaType = /r2v/i.test(model) ? "reference_image" : "first_frame";
+        const input = first && modern ? { prompt, media: [{ type: mediaType, url: first }] } : { prompt, img_url: first };
+        const parameters = /kling/i.test(model) ? { duration, ratio, resolution: "720p" } : modern ? { duration, ratio: first ? void 0 : ratio, resolution: "720P" } : first ? { duration, resolution: "720P" } : { duration, size: size.replace("x", "*") };
         return { path, body: { model, input, parameters }, headers: { "X-DashScope-Async": "enable" } };
       }
       case "siliconflow":
@@ -4262,7 +4296,7 @@ var RPFilmStudio = (() => {
       case "grok":
         return { path, body: { model, ...common, image: first ? { url: first } : void 0 } };
       case "gemini":
-        return { path, body: { model, input: prompt, background: true, response_format: { type: "video", duration: duration + "s", aspect_ratio: ratio } } };
+        return { path, body: { model, input: prompt, background: true, response_format: { type: "video", duration: duration + "s", aspect_ratio: ratio, delivery: "uri" } } };
       case "fal":
         return { path: "/" + model, body: { ...common, duration: model.includes("kling-video") ? String(duration) : duration } };
       case "replicate":
@@ -4312,18 +4346,27 @@ var RPFilmStudio = (() => {
         return invalid2("未知查单协议。");
     }
   }
+  function validRawTask(value) {
+    return /^[A-Za-z0-9._:@+/=-]{1,512}$/.test(value) && value !== "." && value !== ".." && !value.includes("..");
+  }
   function taskID(d) {
     const id = d.output?.task_id ?? d.task_id ?? d.taskId ?? d.Resp?.video_id ?? d.Response?.JobId ?? d.data?.id ?? d.data?.task_id ?? d.data?.taskId ?? d.id ?? d.request_id ?? d.requestId ?? d.video_id;
-    if (typeof id !== "string" && !Number.isSafeInteger(id) || !/^[A-Za-z0-9_-]{1,512}$/.test(String(id)))
+    if (typeof id !== "string" && !Number.isSafeInteger(id) || !validRawTask(String(id)))
       upstream("平台未返回可识别的任务号，请检查官网记录。");
     return String(id);
+  }
+  function hasError(err) {
+    if (!err) return false;
+    if (typeof err !== "object") return String(err).trim().length > 0;
+    if (Array.isArray(err)) return err.length > 0;
+    return Object.values(err).some((v) => v !== null && v !== void 0 && v !== "" && !(typeof v === "object" && !Array.isArray(v) && !Object.keys(v).length));
   }
   function statusText(id, d) {
     const raw = d.task?.status ?? d.output?.task_status ?? d.data?.status ?? d.status ?? d.state ?? d.task_status ?? d.Response?.Status ?? d.Resp?.status;
     const value = String(raw ?? "").toLowerCase();
     if (id === "pixverse") return value === "1" ? "done" : ["7", "8"].includes(value) ? "failed" : "running";
     if (["success", "succeed", "succeeded", "completed", "done", "ready", "complete", "finished"].includes(value)) return "done";
-    if (["failed", "failure", "fail", "error", "rejected", "expired", "blocked", "unknown", "incomplete", "moderated"].includes(value) || d.error) return "failed";
+    if (["failed", "failure", "fail", "error", "rejected", "expired", "blocked", "unknown", "incomplete", "moderated"].includes(value) || hasError(d.error)) return "failed";
     if (["cancelled", "canceled"].includes(value)) return "cancelled";
     if (["pending", "submitted", "in_queue", "queued", "created", "waiting", "wait", "queueing"].includes(value)) return "pending";
     return "running";
@@ -4346,6 +4389,7 @@ var RPFilmStudio = (() => {
       d.url,
       d.result?.url,
       d.result?.video_url,
+      d.results?.videos?.[0]?.url,
       d.videos?.[0]?.url,
       d.assets?.video,
       d.creations?.[0]?.url,
@@ -4388,12 +4432,22 @@ var RPFilmStudio = (() => {
   }
   async function localId(p, key, task, bucket, studio2 = false) {
     const prefix2 = await scope(p, key);
-    if (studio2 || task.length <= 48) return "mp_" + prefix2 + "_" + task;
+    if (studio2 || task.length <= 48 && /^[A-Za-z0-9_-]+$/.test(task)) return "mp_" + prefix2 + "_" + task;
     const alias = "ml_" + prefix2 + "_" + (await hash(task)).slice(0, 40);
     if (bucket) await bucket.put("rp-video/tasks/" + alias, task);
     if (volatileTasks.size >= 512) volatileTasks.delete(volatileTasks.keys().next().value);
     volatileTasks.set(alias, task);
     return alias;
+  }
+  async function normalizeTaskId2(base2, key, rawId) {
+    const p = settingsOf(base2), value = rawId.trim(), prefix2 = await scope(p, key);
+    if (value.startsWith("mp_" + prefix2 + "_")) {
+      const task = value.slice(16);
+      if (!validRawTask(task)) invalid2("视频平台任务号格式无效。");
+      return value;
+    }
+    if (!validRawTask(value)) invalid2("视频平台任务号格式无效。");
+    return "mp_" + prefix2 + "_" + value;
   }
   async function original(p, key, id, bucket) {
     const prefix2 = await scope(p, key);
@@ -4417,19 +4471,69 @@ var RPFilmStudio = (() => {
     const reported = data.task?.id ?? data.output?.task_id ?? data.task_id ?? data.Response?.JobId ?? data.Resp?.video_id ?? data.id;
     if (reported != null && String(reported) !== task) upstream("平台返回的任务编号不匹配。");
     const link = resultUrl(data);
+    const publicOpenRouterUrl = p.provider === "openrouter" && Array.isArray(data.urls) ? data.urls.find((v) => typeof v === "string" && /^https:\/\//i.test(v)) || "" : "";
     const video = p.provider === "gemini" && Array.isArray(data.steps) ? data.steps.filter((s) => s.type === "model_output").flatMap((s) => s.content || []).find((c) => c.type === "video") : null;
+    let geminiUri = "";
+    let geminiProtected = "";
+    if (typeof video?.uri === "string" && video.uri.trim()) {
+      const baseOrigin = new URL(p.baseUrl).origin;
+      const rawUri = video.uri.trim();
+      const resolved = /^https:\/\//i.test(rawUri) ? new URL(rawUri) : new URL(p.baseUrl + "/" + rawUri.replace(/^\/+/, ""));
+      if (resolved.origin === baseOrigin && /\/files\/[^/]+$/i.test(resolved.pathname) && !resolved.pathname.endsWith(":download")) {
+        resolved.pathname += ":download";
+        if (!resolved.searchParams.has("alt")) resolved.searchParams.set("alt", "media");
+        geminiProtected = resolved.origin + resolved.pathname;
+      } else if (resolved.origin === baseOrigin) {
+        geminiProtected = resolved.origin + resolved.pathname;
+      }
+      geminiUri = resolved.href;
+    }
     const state = statusText(p.provider, data);
-    const status = state === "running" && (link || video?.data) && !data.status && !data.state ? "done" : state;
+    const status = state === "running" && (link || publicOpenRouterUrl || geminiUri || video?.data) && !data.status && !data.state ? "done" : state;
     const content = ["videos", "videosjson", "openrouter"].includes(p.provider);
     const mediaPath = "/videos/" + encodeURIComponent(task) + "/content";
-    if (status === "done" && !link && !video?.data && !content) upstream("任务完成但未找到视频地址，请检查模型的输出格式。");
+    if (status === "done" && !link && !publicOpenRouterUrl && !geminiUri && !video?.data && !content) upstream("任务完成但未找到视频地址，请检查模型的输出格式。");
     return {
       p,
       record: job(id, status, void 0, status === "failed" ? "视频平台处理失败，请到平台核对任务 " + task : ""),
-      url: link || p.baseUrl + mediaPath,
-      inline: video?.data,
-      protectedPath: content ? p.baseUrl + mediaPath : ""
+      url: link || publicOpenRouterUrl || geminiUri || p.baseUrl + mediaPath,
+      publicUrl: publicOpenRouterUrl || (link && !content && !geminiProtected ? link : ""),
+      inline: geminiUri ? void 0 : video?.data,
+      protectedPath: geminiProtected || (content ? p.baseUrl + mediaPath : "")
     };
+  }
+  async function inspectJob2(base2, key, id, bucket) {
+    const result = await query2(base2, key, id, bucket);
+    let publicUrl = "";
+    if (result.record.has_video && result.publicUrl) {
+      try {
+        publicUrl = safe(result.publicUrl).href;
+      } catch {
+      }
+    }
+    return { job: result.record, publicUrl, queryResult: result };
+  }
+  async function downloadFromQuery(result, key, method = "GET") {
+    if (!result.record.has_video) throw new H3ApiError(409, "not_ready", "视频尚未完成。");
+    if (typeof result.inline === "string") {
+      const native = Uint8Array.fromBase64;
+      const bytes = native ? native(result.inline) : Uint8Array.from(atob(result.inline), (ch) => ch.charCodeAt(0));
+      const headers = { "Content-Type": "video/mp4", "Content-Length": String(bytes.byteLength) };
+      return new Response(method === "HEAD" ? null : bytes, { headers });
+    }
+    let target = safe(result.url);
+    for (let i = 0; i < 5; i++) {
+      const privateContent = i === 0 && target.origin + target.pathname === result.protectedPath;
+      const headers = new Headers(privateContent ? apiHeaders(result.p.provider, key) : {});
+      const options = { headers, redirect: "manual", signal: AbortSignal.timeout(12e4) };
+      const res = await fetch(target.href, { ...options, method });
+      if (res.status === 416 || res.ok && isMediaType("video", res.headers.get("Content-Type"))) return res;
+      await res.body?.cancel();
+      const next = res.headers.get("Location");
+      if (!next || ![301, 302, 303, 307, 308].includes(res.status)) break;
+      target = safe(new URL(next, target).href);
+    }
+    return upstream("无法下载视频，请在平台核对视频有效期或访问权限。");
   }
   async function getJob2(base2, key, id, bucket) {
     return (await query2(base2, key, id, bucket)).record;
@@ -4474,6 +4578,7 @@ var RPFilmStudio = (() => {
         else recent2.delete(name);
         throw e;
       }
+      if (e instanceof H3ApiError && e.code === "video_uncertain") throw e;
       throw new H3ApiError(502, "video_uncertain", "暂时无法确认视频平台是否已接单，请先核对官网记录，避免重复扣费。");
     }
     receipt.id = id;
@@ -4512,6 +4617,14 @@ var RPFilmStudio = (() => {
   }
 
   // rp:video-client
+  var isExternalBase = (base2) => matches(base2) || base2 === base;
+  var describeSource = (base2) => matches(base2) ? sourceHost(base2) : new URL(base2).host;
+  async function normalizeStudioLinkId(base2, key, rawId) {
+    if (matches(base2)) return normalizeTaskId2(base2, key, String(rawId ?? ""));
+    if (base2 === base) return normalizeTaskId(String(rawId ?? ""));
+    if (!isH3JobId(rawId)) throw new H3ApiError(400, "invalid_job", "任务编号无效");
+    return rawId;
+  }
   function fetchH3Presets2(...args) {
     if (matches(args[0])) return Promise.resolve(presets2(args[0]));
     return args[0] === base ? presets(args[1], Boolean(args[2] || args[3])) : fetchH3Presets(...args);
@@ -4530,8 +4643,29 @@ var RPFilmStudio = (() => {
     return args[0] === base ? getJob(args[1], args[2]) : getH3Job(...args);
   }
   async function cancelH3Job2(...args) {
-    if (matches(args[0])) throw new H3ApiError(409, "video_cancel", "请到视频平台核对在途任务。");
-    return args[0] === base ? unsupportedCancel() : cancelH3Job(...args);
+    if (matches(args[0]) || args[0] === base) {
+      return {
+        id: args[2],
+        status: "cancelled",
+        preset: "",
+        prompt: "",
+        workflow_id: "",
+        width: null,
+        height: null,
+        seconds: null,
+        sampler_steps: null,
+        interpolate: null,
+        progress: "",
+        error: "",
+        has_video: false,
+        has_poster: false,
+        created_at: "",
+        started_at: "",
+        finished_at: "",
+        client_request_id: ""
+      };
+    }
+    return cancelH3Job(...args);
   }
   function fetchH3Media2(...args) {
     const [base2, key, id, kind, , range, method, ifRange] = args;
@@ -5016,6 +5150,8 @@ var RPFilmStudio = (() => {
     const story = field(body.story, 24e3, "剧情", Array.isArray(supplied));
     const needs = Array.isArray(body.needs) ? body.needs.map((x) => field(x, 180, "参考图说明")) : [];
     const blobs = pictureInputs(body.refs);
+    if (preset.linksOnly && (blobs.length > 0 || needs.length > 0 || body.continuity !== false && length > n))
+      fail("该平台仅支持公开图片链接，请移除参考图并关闭接拍");
     if (needs.length > 4 || blobs.length + needs.length + (body.continuity !== false && length > n ? 1 : 0) > maxImages)
       fail("参考图或接拍帧超出预设容量，请减少素材或关闭接拍");
     if (body.authorize !== true) fail("请确认后台授权及请求上限");
@@ -5087,7 +5223,7 @@ var RPFilmStudio = (() => {
       mode,
       reviewAfter: mode === "sample" ? Math.min(2, clips.length) : mode === "review" ? 1 : 0,
       validate: body.validate === true,
-      source: new URL(base2).host,
+      source: describeSource(base2),
       model: secret.chat?.model || "",
       drawing: secret.image?.model || "",
       expires
@@ -5436,7 +5572,7 @@ var RPFilmStudio = (() => {
       }
       const msg = e instanceof H3ApiError ? e.message : "服务请求中断，请检查连接和存储";
       if (p.pending) {
-        if (e instanceof H3ApiError && (e.code === "provider_rejected" || e.code === "h3_auth_failed" || e.code === "h3_upstream_error" && [400, 403, 413, 422, 429].includes(e.status))) {
+        if (e instanceof H3ApiError && (e.code === "provider_rejected" || e.code === "invalid_card" || e.code === "rh_busy" || e.code === "invalid_job" || e.code === "h3_auth_failed" || e.code === "h3_upstream_error" && [400, 403, 413, 422, 429].includes(e.status))) {
           settle(p, "rejected");
         } else return await done("unknown", msg + "。可能已扣费，暂停自动提交。", false);
       }
@@ -5475,14 +5611,16 @@ var RPFilmStudio = (() => {
     }
     if (r.control === "delete") fail("删除未结束，请重试删除");
     if (p.pending) {
-      if (op === "link" && p.pending.kind === "video" && isH3JobId(b.job)) {
+      if (op === "link" && p.pending.kind === "video" && (isH3JobId(b.job) || typeof b.job === "string" && b.job.trim().length > 0 && b.job.trim().length <= 512)) {
         const i2 = p.pending.clip, values = bindings(p, i2);
         const s = await unlock(c, r);
-        const job2 = await getH3Job2(s.base, s.card, b.job);
-        if (job2.client_request_id && job2.client_request_id !== p.pending.key || job2.prompt !== values.prompt || job2.preset !== p.clips[i2].preset || p.log.some((x) => String(x.job) === String(b.job)))
+        const linkedId = await normalizeStudioLinkId(s.base, s.card, b.job);
+        const job2 = await getH3Job2(s.base, s.card, linkedId);
+        const external = isExternalBase(s.base);
+        if (job2.client_request_id && job2.client_request_id !== p.pending.key || !external && (job2.prompt !== values.prompt || job2.preset !== p.clips[i2].preset) || p.log.some((x) => String(x.job) === String(linkedId)))
           fail("任务与当前分镜不符，无法关联");
-        p.job = { id: b.job, clip: i2, ...values, since: currentTime() };
-        settle(p, "linked", b.job);
+        p.job = { id: linkedId, clip: i2, ...values, since: currentTime() };
+        settle(p, "linked", linkedId);
         hold(p, "waiting", "继续查询已核对任务");
         await save(c, r, p, true);
         return json({ ok: true });

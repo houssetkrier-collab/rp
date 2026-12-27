@@ -56,8 +56,9 @@ async function send(key: string, path: string, json?: object, upload?: BodyInit,
   else if (boundary) headers["Content-Type"] = "multipart/form-data; boundary=" + boundary;
   const response = await fetch(origin + path, {
     method: "POST", headers, redirect: "manual", body: upload || JSON.stringify(json),
+    ...(boundary || upload instanceof ReadableStream ? { duplex: "half" } : {}),
     signal: AbortSignal.timeout(upload ? 90_000 : 30_000),
-  });
+  } as RequestInit);
   if (!response.ok || !response.body) {
     await response.body?.cancel();
     if ([401, 403].includes(response.status)) invalidKey();
@@ -161,6 +162,12 @@ function jobOf(data: Result, input?: H3CreateJobPayload): H3UpstreamJob {
     started_at: "", finished_at: "", client_request_id: "",
   };
 }
+export function normalizeTaskId(raw: string): string {
+  const value = raw.trim();
+  const bare = value.startsWith("rh_") ? value.slice(3) : value;
+  if (!/^[A-Za-z0-9_-]{1,61}$/.test(bare)) invalid("RunningHub 任务号格式无效。");
+  return "rh_" + bare;
+}
 async function query(key: string, id: H3JobId) {
   if (typeof id !== "string" || !/^rh_[A-Za-z0-9_-]{1,61}$/.test(id))
     throw new H3ApiError(409, "h3_account_mismatch", "请切换回创建此任务时使用的接口。");
@@ -173,6 +180,12 @@ export async function getJob(key: string, id: H3JobId) {
 }
 export function unsupportedCancel(): never {
   throw new H3ApiError(409, "rh_no_cancel", "当前 RunningHub 标准模型未接入取消接口，请到官网核对任务。");
+}
+export async function inspectJob(key: string, id: H3JobId) {
+  const data = await query(key, id);
+  const job = jobOf(data);
+  const url = job.has_video ? assertSafeExternalImageUrl(videoUrl(data)).href : "";
+  return { job, videoUrl: url };
 }
 export async function media(key: string, id: H3JobId, kind: "video" | "poster", range?: string | null,
   method: "GET" | "HEAD" = "GET", ifRange?: string | null) {
@@ -247,6 +260,7 @@ export async function create(key: string, input: H3CreateJobPayload, requestId: 
       else recent.delete(name);
       throw e;
     }
+    if (e instanceof H3ApiError && (e.code === "rh_uncertain" || e.code === "video_uncertain")) throw e;
     throw new H3ApiError(502, "rh_uncertain", "暂时无法确认 RunningHub 是否已接单，请先到官网核对任务，避免重复付费。");
   }
   receipt.id = String(job.id);

@@ -4270,3 +4270,321 @@ test("RP multi-platform drawer loads models, durations and clears keys on switch
   assert.equal($("#video-options").hidden, true);
   assert.equal($("#h3-card-code").value, "");
 });
+
+test("v4 fixes: SiliconFlow results.videos URL, Grok api.x.ai default, special task IDs, DashScope i2v/r2v, empty error obj, Gemini URI, RunningHub duplex", async t => {
+  const bucket = makeBucket();
+  const site = { H3_BASE_URL: "https://h3.example", H3_CARD_CODE: "server-only", RP_SYNC_R2: bucket };
+  const ctx = makeContext();
+  const jar = new Map();
+  async function run(path, init = {}, expected = 200) {
+    const headers = new Headers(init.headers);
+    headers.set("Cookie", [...jar].map(([k, v]) => k + "=" + v).join("; "));
+    const res = await worker.fetch(req(path, { ...init, headers }), site, ctx);
+    assert.equal(res.status, expected, res.status !== expected ? await res.clone().text() : "");
+    for (const item of res.headers.getSetCookie()) {
+      const [k, v] = item.split(";")[0].split("=");
+      if (v) jar.set(k, v); else jar.delete(k);
+    }
+    if (path.startsWith("/__h3/media")) return res.text();
+    return res.json();
+  }
+
+  let sawSiliconStatus = 0;
+  let sawGeminiDelivery = "";
+  let sawGeminiDownloadKey = "";
+  let sawDashScopeMediaType = "";
+  let sawRhDuplex = "";
+  let sawGrokOrigin = "";
+  t.mock.method(globalThis, "fetch", async (url, init = {}) => {
+    const u = new URL(url);
+    const headers = new Headers(init.headers);
+    if (u.hostname === "cdn.sf.example") {
+      assert.equal(headers.has("Authorization"), false);
+      return new Response(bytes, { headers: { "Content-Type": "video/mp4", "Content-Length": String(bytes.length) } });
+    }
+    if (u.hostname === "api.siliconflow.cn") {
+      if (u.pathname === "/v1/video/submit") return Response.json({ requestId: "sf:task.2026:01" });
+      if (u.pathname === "/v1/video/status") {
+        sawSiliconStatus++;
+        if (sawSiliconStatus === 1) return Response.json({ status: "InProgress", error: {} });
+        return Response.json({ status: "Succeed", results: { videos: [{ url: "https://cdn.sf.example/out.mp4" }] } });
+      }
+    }
+    if (u.hostname === "api.x.ai") {
+      sawGrokOrigin = u.origin;
+      if (u.pathname === "/v1/videos/generations") return Response.json({ request_id: "grok_1" });
+    }
+    if (u.hostname === "dashscope.aliyuncs.com") {
+      const body = JSON.parse(init.body);
+      sawDashScopeMediaType = body.input?.media?.[0]?.type || "";
+      return Response.json({ output: { task_id: "ds_task_1" } });
+    }
+    if (u.hostname === "generativelanguage.googleapis.com") {
+      if (u.pathname === "/v1beta/interactions" && init.method === "POST") {
+        const body = JSON.parse(init.body);
+        sawGeminiDelivery = body.response_format?.delivery || "";
+        return Response.json({ id: "v1_gem_1", status: "pending" });
+      }
+      if (u.pathname === "/v1beta/interactions/v1_gem_1") {
+        return Response.json({
+          id: "v1_gem_1",
+          status: "completed",
+          steps: [{ type: "model_output", content: [{ type: "video", uri: "https://generativelanguage.googleapis.com/v1beta/files/vid123" }] }]
+        });
+      }
+      if (u.pathname === "/v1beta/files/vid123:download") {
+        assert.equal(u.searchParams.get("alt"), "media");
+        sawGeminiDownloadKey = headers.get("x-goog-api-key") || "";
+        return new Response(bytes, { headers: { "Content-Type": "video/mp4", "Content-Length": String(bytes.length) } });
+      }
+    }
+    if (u.hostname === "www.runninghub.cn") {
+      if (u.pathname === "/uc/openapi/accountStatus") return Response.json({ code: 0, data: { remainCoins: "10" } });
+      if (u.pathname === "/openapi/v2/media/upload/binary") {
+        sawRhDuplex = init.duplex || "";
+        if (init.body && typeof init.body.getReader === "function") {
+          const reader = init.body.getReader();
+          while (!(await reader.read()).done) {}
+        }
+        return Response.json({ code: 0, data: { download_url: "https://cdn.sf.example/ref.mp4" } });
+      }
+    }
+    throw new Error("Unexpected fetch: " + url);
+  });
+
+  // 1. SiliconFlow: special chars task ID (: and .), empty error {} during InProgress, results.videos[0].url
+  const sfSaved = await run(api + "/config", jsonBody({ provider: "siliconflow", model: "MiniMaxAI/MiniMax-H3", times: [5], apiKey: "sf-key" }));
+  const sfJob = (await run(api + "/jobs", jsonBody({ preset: sfSaved.presets[0].name, seconds: 5, prompt: "夜雨街头", idempotencyKey: "sf-1" }))).job;
+  assert.match(sfJob.id, /^ml_[0-9a-f]{12}_[0-9a-f]{40}$/);
+  assert.equal((await run(api + "/jobs/" + sfJob.id)).job.status, "running");
+  assert.equal((await run(api + "/jobs/" + sfJob.id)).job.status, "done");
+  assert.equal(await run("/__h3/media/" + sfJob.id), "0123456789");
+
+  // 2. Grok default URL is https://api.x.ai/v1
+  const grokSaved = await run(api + "/config", jsonBody({ provider: "grok", model: "grok-imagine-video", times: [5], apiKey: "xai-key" }));
+  assert.equal(grokSaved.baseUrl, "https://api.x.ai/v1");
+  await run(api + "/jobs", jsonBody({ preset: grokSaved.presets[0].name, seconds: 5, prompt: "风吹草地", idempotencyKey: "grok-1" }));
+  assert.equal(sawGrokOrigin, "https://api.x.ai");
+
+  // 3. DashScope case-insensitive I2V / R2V
+  const dsSaved = await run(api + "/config", jsonBody({ provider: "dashscope", model: "Wan2.7-R2V", times: [5], apiKey: "ds-key" }));
+  assert.equal(dsSaved.presets[0].maxImages, 1);
+  await run(api + "/jobs", jsonBody({
+    preset: dsSaved.presets[0].name, seconds: 5, prompt: "海边奔跑",
+    images: ["data:image/png;base64,iVBORw0KGgo="], idempotencyKey: "ds-1"
+  }));
+  assert.equal(sawDashScopeMediaType, "reference_image");
+
+  // 4. Gemini Omni delivery: "uri" + authenticated :download?alt=media
+  const gemSaved = await run(api + "/config", jsonBody({ provider: "gemini", model: "gemini-omni-1.2-flash", times: [5], apiKey: "gem-key" }));
+  const gemJob = (await run(api + "/jobs", jsonBody({ preset: gemSaved.presets[0].name, seconds: 5, prompt: "星轨流转", idempotencyKey: "gem-1" }))).job;
+  assert.equal(sawGeminiDelivery, "uri");
+  assert.equal((await run(api + "/jobs/" + gemJob.id)).job.status, "done");
+  assert.equal(await run("/__h3/media/" + gemJob.id), "0123456789");
+  assert.equal(sawGeminiDownloadKey, "gem-key");
+
+  // 5. RunningHub streaming video upload sets duplex: "half"
+  await run(api + "/config", jsonBody({ provider: "runninghub", apiKey: "rh-key" }));
+  const boundary = "test-rh-boundary-123";
+  const mpBody = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(
+        `--${boundary}\r\nContent-Disposition: form-data; name="kind"\r\n\r\nvideo\r\n` +
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="clip.mp4"\r\nContent-Type: video/mp4\r\n\r\n` +
+        `0123456789\r\n--${boundary}--\r\n`
+      ));
+      controller.close();
+    }
+  });
+  const up = await run(api + "/uploads", {
+    method: "POST",
+    headers: { "Content-Type": `multipart/form-data; boundary=${boundary}` },
+    body: mpBody,
+    duplex: "half"
+  });
+  assert.equal(up.ref, "https://cdn.sf.example/ref.mp4");
+  assert.equal(sawRhDuplex, "half");
+
+  // 6. Luma rejects internal/localhost URLs on /uploads
+  await run(api + "/config", jsonBody({ provider: "luma", model: "ray-2", times: [5], apiKey: "luma-key" }));
+  await run(api + "/uploads", jsonBody({ kind: "image", imageUrl: "https://internal.local/a.png" }), 400);
+});
+
+test("v4 fixes: Studio multi-platform sourceHost, Luma linksOnly guard, raw-ID link recovery, and clean cancel", async t => {
+  // Minimal in-memory D1 mock supporting Studio SQL queries in films.ts
+  const films = new Map();
+  let healthPing = 0;
+  const db = {
+    prepare(sql) {
+      const exec = (...args) => ({
+        async first() {
+          if (sql.includes("SELECT id FROM films WHERE id=? AND owner=?")) {
+            const row = films.get(args[0]);
+            return row && row.owner === args[1] ? { id: row.id } : null;
+          }
+          if (sql.includes("SELECT * FROM films WHERE id=? AND owner=?")) {
+            const row = films.get(args[0]);
+            return row && row.owner === args[1] ? { ...row } : null;
+          }
+          if (sql.includes("SELECT * FROM films WHERE id=?")) {
+            const row = films.get(args[0]);
+            return row ? { ...row } : null;
+          }
+          if (sql.includes("SELECT ping FROM studio_health")) return { ping: healthPing };
+          if (sql.includes("UPDATE films SET lease=?")) {
+            const [lease, until, now1, now2] = args;
+            const cand = [...films.values()].filter(r => r.active === 1 && r.wake <= now1 && r.until_ms <= now2)
+              .sort((a, b) => a.wake - b.wake || a.updated - b.updated)[0];
+            if (!cand) return null;
+            cand.lease = lease;
+            cand.until_ms = until;
+            cand.rev += 1;
+            return { ...cand };
+          }
+          return null;
+        },
+        async all() {
+          if (sql.includes("FROM films WHERE owner=?")) {
+            return { results: [...films.values()].filter(r => r.owner === args[0]).map(r => {
+              const s = JSON.parse(r.spec);
+              return { id: r.id, rev: r.rev, active: r.active, updated: r.updated, control: r.control, title: s.title, phase: s.phase };
+            }) };
+          }
+          return { results: [] };
+        },
+        async run() {
+          if (sql.includes("INSERT OR REPLACE INTO studio_health")) { healthPing = args[0]; return { meta: { changes: 1 } }; }
+          if (sql.includes("INSERT OR IGNORE INTO films")) {
+            const [id, owner, spec, vault, updated] = args;
+            if (films.has(id)) return { meta: { changes: 0 } };
+            films.set(id, { id, owner, spec, vault, rev: 0, active: 1, wake: 0, lease: "", until_ms: 0, control: "", updated });
+            return { meta: { changes: 1 } };
+          }
+          if (sql.includes("UPDATE films SET spec=?,rev=rev+1,until_ms=?,updated=?")) {
+            const [spec, until, updated, id, rev, lease] = args;
+            const row = films.get(id);
+            if (!row || row.rev !== rev || row.lease !== lease || row.control !== "") return { meta: { changes: 0 } };
+            Object.assign(row, { spec, rev: row.rev + 1, until_ms: until, updated });
+            return { meta: { changes: 1 } };
+          }
+          if (sql.includes("UPDATE films SET spec=?,rev=rev+1,active=?,wake=?,lease=?,until_ms=?,updated=?,control=CASE")) {
+            const [spec, active, wake, lease, until, updated, clearControl, id, rev, oldLease] = args;
+            const row = films.get(id);
+            if (!row || row.rev !== rev || row.lease !== oldLease) return { meta: { changes: 0 } };
+            Object.assign(row, { spec, rev: row.rev + 1, active, wake, lease, until_ms: until, updated, ...(clearControl ? { control: "" } : {}) });
+            return { meta: { changes: 1 } };
+          }
+          if (sql.includes("UPDATE films SET control=?,wake=0,active=1")) {
+            const [control, id, rev] = args;
+            const row = films.get(id);
+            if (!row || row.rev !== rev || row.control === "cancel") return { meta: { changes: 0 } };
+            Object.assign(row, { control, wake: 0, active: 1 });
+            return { meta: { changes: 1 } };
+          }
+          if (sql.includes("UPDATE films SET vault='',control='delete'")) {
+            const [id, rev] = args;
+            const row = films.get(id);
+            if (!row || row.rev !== rev || row.active !== 0) return { meta: { changes: 0 } };
+            Object.assign(row, { vault: "", control: "delete", rev: row.rev + 1 });
+            return { meta: { changes: 1 } };
+          }
+          if (sql.includes("DELETE FROM films WHERE id=?")) {
+            return { meta: { changes: films.delete(args[0]) ? 1 : 0 } };
+          }
+          return { meta: { changes: 0 } };
+        }
+      });
+      return { ...exec(), bind: (...args) => exec(...args) };
+    }
+  };
+  const bucket = makeBucket();
+  const pass = "studio-pass-123";
+  const runnerToken = "r".repeat(32);
+  const site = {
+    RP_SYNC_PASSWORD: pass,
+    RP_SYNC_R2: bucket,
+    STUDIO_DB: db,
+    STUDIO_SECRET: "s".repeat(40),
+    RUNNER_TOKEN: runnerToken
+  };
+  const ctx = makeContext();
+  const jar = new Map();
+  async function run(path, init = {}, expected = 200) {
+    const headers = new Headers(init.headers);
+    headers.set("X-RP-Sync-Password", pass);
+    headers.set("Cookie", [...jar].map(([k, v]) => k + "=" + v).join("; "));
+    const res = await worker.fetch(req(path, { ...init, headers }), site, ctx);
+    assert.equal(res.status, expected, res.status !== expected ? await res.clone().text() : "");
+    for (const item of res.headers.getSetCookie()) {
+      const [k, v] = item.split(";")[0].split("=");
+      if (v) jar.set(k, v); else jar.delete(k);
+    }
+    return res.json();
+  }
+  async function tick() {
+    const res = await worker.fetch(req(api + "/studio/runner/tick", {
+      method: "POST",
+      headers: { "X-RP-Sync-Password": pass, "X-Runner-Token": runnerToken }
+    }), site, ctx);
+    assert.equal(res.status, 200, await res.clone().text());
+    return res.json();
+  }
+
+  let failFirstSubmit = true;
+  t.mock.method(globalThis, "fetch", async (url, init = {}) => {
+    const u = new URL(url);
+    if (u.hostname === "openrouter.ai" && u.pathname === "/api/v1/videos" && init.method === "POST") {
+      if (failFirstSubmit) {
+        failFirstSubmit = false;
+        return new Response("timeout", { status: 504 });
+      }
+      return Response.json({ id: "or_task_999", status: "pending" });
+    }
+    if (u.hostname === "openrouter.ai" && u.pathname === "/api/v1/videos/or_task_999") {
+      return Response.json({ id: "or_task_999", status: "running" });
+    }
+    throw new Error("Unexpected fetch: " + url);
+  });
+
+  // Establish __h3_studio owner cookie
+  await run(api + "/studio/projects");
+
+  // 1. Luma with 15s + continuity should be blocked at createFilm (linksOnly)
+  const lumaCfg = await run(api + "/config", jsonBody({ provider: "luma", model: "ray-2", times: [15], apiKey: "luma-key" }));
+  await run(api + "/studio/projects", jsonBody({
+    id: crypto.randomUUID(), title: "Luma长片", story: "测试", length: 30, seconds: 15,
+    preset: lumaCfg.presets[0].name, authorize: true, limit: 2,
+    segments: [{ prompt: "第一段", caption: "" }, { prompt: "第二段", caption: "" }]
+  }), 400);
+
+  // 2. OpenRouter multi-platform createFilm populates real source host (not empty string)
+  const orCfg = await run(api + "/config", jsonBody({ provider: "openrouter", model: "bytedance/seedance-2.5", times: [15], apiKey: "or-key" }));
+  const filmId = crypto.randomUUID();
+  await run(api + "/studio/projects", jsonBody({
+    id: filmId, title: "多平台长片", story: "雨夜", length: 15, seconds: 15,
+    preset: orCfg.presets[0].name, authorize: true, limit: 1, continuity: false,
+    segments: [{ prompt: "雨夜车站", caption: "" }]
+  }), 202);
+  let proj = await run(api + "/studio/projects/" + filmId);
+  assert.equal(proj.source, "openrouter.ai");
+
+  // 3. Simulated 504 -> unknown -> link with raw upstream task ID succeeds (without failing empty prompt/preset check)
+  await tick();
+  proj = await run(api + "/studio/projects/" + filmId);
+  assert.equal(proj.phase, "unknown");
+  await run(api + "/studio/projects/" + filmId + "/action", jsonBody({
+    action: "link", revision: proj.revision, job: "or_task_999"
+  }));
+  proj = await run(api + "/studio/projects/" + filmId);
+  assert.equal(proj.phase, "waiting");
+  assert.match(String(proj.job.id), /^mp_[0-9a-f]{12}_or_task_999$/);
+
+  // 4. Cancel in-flight third-party Studio job transitions cleanly to cancelled and allows deletion
+  await run(api + "/studio/projects/" + filmId + "/action", jsonBody({ action: "cancel", revision: proj.revision }));
+  await tick();
+  proj = await run(api + "/studio/projects/" + filmId);
+  assert.equal(proj.phase, "cancelled");
+  assert.equal(proj.job, undefined);
+  await run(api + "/studio/projects/" + filmId + "/action", jsonBody({ action: "delete", revision: proj.revision }));
+  await run(api + "/studio/projects/" + filmId, {}, 404);
+});

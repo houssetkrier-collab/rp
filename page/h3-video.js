@@ -2007,7 +2007,7 @@
     },
     "grok": {
       "label": "Grok · /v1/videos/generations",
-      "url": "https://api.grok.com/v1",
+      "url": "https://api.x.ai/v1",
       "models": [
         "grok-imagine-video",
         "grok-imagine-video-1.5",
@@ -2409,7 +2409,7 @@
 
   const externalProvider = () => Boolean(videoCatalog[status?.provider]);
   const otherVideo = () => runningHub() || externalProvider();
-  const thirdPartyJob = job => /^rh_/.test(job?.preset || "") || /^(mp|ml)_[0-9a-f]{12}_/.test(job?.id || "");
+  const thirdPartyJob = job => /^rh_/.test(job?.id || "") || /^rh_/.test(job?.preset || "") || /^(mp|ml)_[0-9a-f]{12}_/.test(job?.id || "");
   const modelInput = $("#video-model");
   const modelMenu = $("#video-model-menu");
   const platformTimes = $("#video-times");

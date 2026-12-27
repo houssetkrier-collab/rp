@@ -16,6 +16,39 @@ const result = await build({
     builder.onResolve({ filter: /^rp-catalog$/ }, () => ({ path: "video-catalog", namespace: "rp" }));
     builder.onResolve({ filter: /^\.\/h3-client\.ts$/ }, args => /[\\/]films\.ts$/.test(args.importer)
       ? { path: "video-client", namespace: "rp" } : undefined);
+    builder.onLoad({ filter: /[\\/]src[\\/]films\.ts$/ }, async args => {
+      let source = (await readFile(args.path, "utf8")).replace(/\r\n/g, "\n");
+      const patch = (from, to, label) => {
+        if (!source.includes(from)) throw Error("Missing films.ts patch anchor: " + label);
+        source = source.replace(from, to);
+      };
+      patch(
+        "  uploadH3Asset,\n  cancelH3Job,\n} from \"./h3-client.ts\";",
+        "  uploadH3Asset,\n  cancelH3Job,\n  describeSource,\n  isExternalBase,\n  normalizeStudioLinkId,\n} from \"./h3-client.ts\";",
+        "imports"
+      );
+      patch(
+        "  if (\n    needs.length > 4 ||\n    blobs.length + needs.length + (body.continuity !== false && length > n ? 1 : 0) > maxImages\n  )\n    fail(\"参考图或接拍帧超出预设容量，请减少素材或关闭接拍\");",
+        "  if (\n    (preset as { linksOnly?: boolean }).linksOnly &&\n    (blobs.length > 0 || needs.length > 0 || (body.continuity !== false && length > n))\n  )\n    fail(\"该平台仅支持公开图片链接，请移除参考图并关闭接拍\");\n  if (\n    needs.length > 4 ||\n    blobs.length + needs.length + (body.continuity !== false && length > n ? 1 : 0) > maxImages\n  )\n    fail(\"参考图或接拍帧超出预设容量，请减少素材或关闭接拍\");",
+        "linksOnly"
+      );
+      patch(
+        "    source: new URL(base).host,",
+        "    source: describeSource(base),",
+        "sourceHost"
+      );
+      patch(
+        "        (e.code === \"provider_rejected\" ||\n          e.code === \"h3_auth_failed\" ||",
+        "        (e.code === \"provider_rejected\" ||\n          e.code === \"invalid_card\" ||\n          e.code === \"rh_busy\" ||\n          e.code === \"invalid_job\" ||\n          e.code === \"h3_auth_failed\" ||",
+        "nonChargeErrors"
+      );
+      patch(
+        "    if (op === \"link\" && p.pending.kind === \"video\" && isH3JobId(b.job)) {\n      const i = p.pending.clip,\n        values = bindings(p, i);\n      const s = await unlock(c, r);\n      const job = await getH3Job(s.base, s.card, b.job);\n      if (\n        (job.client_request_id && job.client_request_id !== p.pending.key) ||\n        job.prompt !== values.prompt ||\n        job.preset !== p.clips[i].preset ||\n        p.log.some((x) => String(x.job) === String(b.job))\n      )\n        fail(\"任务与当前分镜不符，无法关联\");\n      p.job = { id: b.job, clip: i, ...values, since: currentTime() };\n      settle(p, \"linked\", b.job);",
+        "    if (op === \"link\" && p.pending.kind === \"video\" && (isH3JobId(b.job) || (typeof b.job === \"string\" && b.job.trim().length > 0 && b.job.trim().length <= 512))) {\n      const i = p.pending.clip,\n        values = bindings(p, i);\n      const s = await unlock(c, r);\n      const linkedId = await normalizeStudioLinkId(s.base, s.card, b.job);\n      const job = await getH3Job(s.base, s.card, linkedId);\n      const external = isExternalBase(s.base);\n      if (\n        (job.client_request_id && job.client_request_id !== p.pending.key) ||\n        (!external && (job.prompt !== values.prompt || job.preset !== p.clips[i].preset)) ||\n        p.log.some((x) => String(x.job) === String(linkedId))\n      )\n        fail(\"任务与当前分镜不符，无法关联\");\n      p.job = { id: linkedId, clip: i, ...values, since: currentTime() };\n      settle(p, \"linked\", linkedId);",
+        "linkAction"
+      );
+      return { contents: source, loader: "ts", resolveDir: join(src, "src") };
+    });
     builder.onLoad({ filter: /.*/, namespace: "rp" }, async args => ({
       contents: await readFile(new URL("./" + args.path + (args.path === "video-catalog" ? ".mjs" : ".ts"), import.meta.url), "utf8"),
       loader: "ts", resolveDir: join(src, "src")

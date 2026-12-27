@@ -19,6 +19,10 @@ export const matches = (base: string) => typeof base === "string" && base.starts
 const settingsOf = (base: string): Settings => JSON.parse(base.slice(6));
 const identity = (p: Settings) => [p.provider,p.baseUrl,p.model,p.region || ""];
 export const account = (base: string) => JSON.stringify(identity(settingsOf(base)));
+export const sourceHost = (base: string) => {
+  const p = settingsOf(base);
+  try { return new URL(p.baseUrl).host || p.provider; } catch { return p.provider; }
+};
 export const isPreset = (name: string) => names.some(id => name.startsWith("mp_" + id + "_") && /_(landscape|portrait|auto)$/.test(name));
 const str = (raw: unknown) => typeof raw === "string" ? raw.trim() : "";
 const utf8 = (text: string) => new TextEncoder().encode(text);
@@ -26,7 +30,7 @@ const hex = (data: ArrayBuffer) => Array.from(new Uint8Array(data), x => x.toStr
 async function hash(text: string) { return hex(await crypto.subtle.digest("SHA-256", utf8(text))); }
 function invalid(message: string): never { throw new H3ApiError(400, "invalid_job", message); }
 function upstream(message: string): never { throw new H3ApiError(502, "video_response", message); }
-function safe(raw: string) {
+export function safeUrl(raw: string) {
   let url: URL;
   try { url = assertSafeExternalImageUrl(raw); } catch { return invalid("请使用公网 HTTPS 地址，不能包含账号、密码、端口或 IP 地址。"); }
   const host = url.hostname.replace(/\.$/, "");
@@ -35,6 +39,7 @@ function safe(raw: string) {
     invalid("视频服务不接受内网或 IP 地址。");
   return url;
 }
+const safe = safeUrl;
 function endpoint(id: string, raw: string, origin: string) {
   const spec = catalog[id];
   const value = raw || spec.url;
@@ -67,7 +72,7 @@ export function profile(body: Data, prior: Profile | undefined, origin: string, 
     invalid("请填写有效秒数，多个时长用逗号分隔。");
   let frames = spec.frames || 0;
   if (id === "openrouter" && Number.isInteger(body.frames)) frames = Math.max(0, Math.min(frames,body.frames));
-  if (id === "dashscope" && !model.includes("i2v")) frames = 0;
+  if (id === "dashscope" && !/(?:i2v|r2v)/i.test(model)) frames = 0;
   const ratios = (spec.fixed ? ["auto"] : ["16:9","9:16"]).filter(r => !Array.isArray(body.ratios) || body.ratios.includes(r));
   if (!ratios.length) invalid("该模型不提供横屏或竖屏生成，请换一个视频模型。");
   const settings: Settings = { provider: id, baseUrl, model, times, frames, ratios };
@@ -97,6 +102,7 @@ export function presets(base: string) {
       family: "direct", inputKind: "text", available: true,
       maxImages: p.frames, maxRefAudios: 0, maxRefVideos: 0,
       durations: p.times, defaultSeconds: p.times[0] || 0, fixedDuration: spec.fixed === true,
+      linksOnly: spec.links === true,
       description: spec.label + " · " + (p.frames ? (p.frames > 1 ? "可选首尾帧" : "可选一张首帧") : "仅文字输入") +
         (spec.links ? "，仅限公开图片链接" : "") + "。生成按平台计费。",
     };
@@ -245,9 +251,10 @@ function submission(p: Settings, payload: H3CreateJobPayload, requestId: string)
     case "minimax": return {path,body:{model,content,ratio:first ? "adaptive" : ratio,duration,resolution:"768P"}};
     case "dashscope": {
       const modern = /wan2\.7|wan-?3|kling/i.test(model);
-      if (model.includes("i2v") && !first) invalid("当前百炼图生视频模型需要一张首帧图。");
-      const input = first && modern ? {prompt,media:[{type:"first_frame",url:first}]} : {prompt,img_url:first};
-      const parameters = model.includes("kling") ? {duration,ratio,resolution:"720p"} : modern ? {duration,ratio:first ? undefined : ratio,resolution:"720P"}
+      if (/(?:i2v|r2v)/i.test(model) && !first) invalid("当前百炼图生/参考生视频模型需要一张首帧图。");
+      const mediaType = /r2v/i.test(model) ? "reference_image" : "first_frame";
+      const input = first && modern ? {prompt,media:[{type:mediaType,url:first}]} : {prompt,img_url:first};
+      const parameters = /kling/i.test(model) ? {duration,ratio,resolution:"720p"} : modern ? {duration,ratio:first ? undefined : ratio,resolution:"720P"}
         : first ? {duration,resolution:"720P"} : {duration,size:size.replace("x","*")};
       return {path,body:{model,input,parameters},headers:{"X-DashScope-Async":"enable"}};
     }
@@ -263,7 +270,7 @@ function submission(p: Settings, payload: H3CreateJobPayload, requestId: string)
     case "luma": return {path,body:{model,prompt,aspect_ratio:ratio,resolution:"720p",duration:duration+"s",
       keyframes:first ? {frame0:{type:"image",url:first},frame1:last ? {type:"image",url:last}:undefined}:undefined}};
     case "grok": return {path,body:{model,...common,image:first ? {url:first}:undefined}};
-    case "gemini": return {path,body:{model,input:prompt,background:true,response_format:{type:"video",duration:duration+"s",aspect_ratio:ratio}}};
+    case "gemini": return {path,body:{model,input:prompt,background:true,response_format:{type:"video",duration:duration+"s",aspect_ratio:ratio,delivery:"uri"}}};
     case "fal": return {path:"/"+model,body:{...common,duration:model.includes("kling-video") ? String(duration) : duration}};
     case "replicate": return {path:"/models/"+model+"/predictions",body:{input:{...common,image:first}}};
     case "wavespeed": return {path:"/"+model,body:common};
@@ -291,19 +298,28 @@ function queryInput(p: Settings, task: string) {
     default: return invalid("未知查单协议。");
   }
 }
+function validRawTask(value: string) {
+  return /^[A-Za-z0-9._:@+/=-]{1,512}$/.test(value) && value !== "." && value !== ".." && !value.includes("..");
+}
 function taskID(d: Data) {
   const id = d.output?.task_id ?? d.task_id ?? d.taskId ?? d.Resp?.video_id ?? d.Response?.JobId ??
     d.data?.id ?? d.data?.task_id ?? d.data?.taskId ?? d.id ?? d.request_id ?? d.requestId ?? d.video_id;
-  if ((typeof id !== "string" && !Number.isSafeInteger(id)) || !/^[A-Za-z0-9_-]{1,512}$/.test(String(id)))
+  if ((typeof id !== "string" && !Number.isSafeInteger(id)) || !validRawTask(String(id)))
     upstream("平台未返回可识别的任务号，请检查官网记录。");
   return String(id);
+}
+function hasError(err: unknown): boolean {
+  if (!err) return false;
+  if (typeof err !== "object") return String(err).trim().length > 0;
+  if (Array.isArray(err)) return err.length > 0;
+  return Object.values(err as Data).some(v => v !== null && v !== undefined && v !== "" && !(typeof v === "object" && !Array.isArray(v) && !Object.keys(v).length));
 }
 function statusText(id: string, d: Data) {
   const raw = d.task?.status ?? d.output?.task_status ?? d.data?.status ?? d.status ?? d.state ?? d.task_status ?? d.Response?.Status ?? d.Resp?.status;
   const value = String(raw ?? "").toLowerCase();
   if (id === "pixverse") return value === "1" ? "done" : ["7","8"].includes(value) ? "failed" : "running";
   if (["success","succeed","succeeded","completed","done","ready","complete","finished"].includes(value)) return "done";
-  if (["failed","failure","fail","error","rejected","expired","blocked","unknown","incomplete","moderated"].includes(value) || d.error) return "failed";
+  if (["failed","failure","fail","error","rejected","expired","blocked","unknown","incomplete","moderated"].includes(value) || hasError(d.error)) return "failed";
   if (["cancelled","canceled"].includes(value)) return "cancelled";
   if (["pending","submitted","in_queue","queued","created","waiting","wait","queueing"].includes(value)) return "pending";
   return "running";
@@ -312,7 +328,8 @@ function resultUrl(d: Data) {
   const output = Array.isArray(d.output) ? d.output[0] : d.output;
   const item = d.data?.outputs?.[0] ?? d.outputs?.[0] ?? d.output?.results?.[0] ?? d.results?.[0] ?? d.data?.[0];
   return [d.unsigned_urls?.[0], d.task?.content?.url, d.content?.video_url, d.video?.url, d.video_url, d.videoUrl,
-    d.output?.video_url, d.data?.video_url, d.data?.url, d.data?.output?.url, d.data?.output, d.url, d.result?.url, d.result?.video_url, d.videos?.[0]?.url,
+    d.output?.video_url, d.data?.video_url, d.data?.url, d.data?.output?.url, d.data?.output, d.url, d.result?.url, d.result?.video_url,
+    d.results?.videos?.[0]?.url, d.videos?.[0]?.url,
     d.assets?.video, d.creations?.[0]?.url, d.Resp?.url, d.Response?.ResultVideoUrl, item?.url, item?.video_url,
     item, output?.url, output, d.video, d.result].find(v => typeof v === "string" && /^https:\/\//i.test(v)) || "";
 }
@@ -328,13 +345,23 @@ async function scope(p: Settings, key: string) {
 }
 async function localId(p: Settings,key: string,task: string,bucket?: R2Bucket,studio=false) {
   const prefix = await scope(p,key);
-  // Studio keeps its own persistent job IDs in D1. Only the public RP routes need a 64-character alias.
-  if (studio || task.length <= 48) return "mp_"+prefix+"_"+task;
+  // Studio keeps its own persistent job IDs in D1. Public RP routes require <=64 chars in [A-Za-z0-9_-].
+  if (studio || (task.length <= 48 && /^[A-Za-z0-9_-]+$/.test(task))) return "mp_"+prefix+"_"+task;
   const alias = "ml_"+prefix+"_"+(await hash(task)).slice(0,40);
   if (bucket) await bucket.put("rp-video/tasks/"+alias,task);
   if (volatileTasks.size >= 512) volatileTasks.delete(volatileTasks.keys().next().value!);
   volatileTasks.set(alias,task);
   return alias;
+}
+export async function normalizeTaskId(base: string, key: string, rawId: string) {
+  const p = settingsOf(base), value = rawId.trim(), prefix = await scope(p, key);
+  if (value.startsWith("mp_" + prefix + "_")) {
+    const task = value.slice(16);
+    if (!validRawTask(task)) invalid("视频平台任务号格式无效。");
+    return value;
+  }
+  if (!validRawTask(value)) invalid("视频平台任务号格式无效。");
+  return "mp_" + prefix + "_" + value;
 }
 async function original(p: Settings,key: string,id: string,bucket?: R2Bucket) {
   const prefix = await scope(p,key);
@@ -358,15 +385,67 @@ async function query(base: string,key: string,id: string,bucket?: R2Bucket) {
   const reported = data.task?.id ?? data.output?.task_id ?? data.task_id ?? data.Response?.JobId ?? data.Resp?.video_id ?? data.id;
   if (reported != null && String(reported) !== task) upstream("平台返回的任务编号不匹配。");
   const link = resultUrl(data);
+  const publicOpenRouterUrl = p.provider === "openrouter" && Array.isArray(data.urls)
+    ? data.urls.find((v: unknown) => typeof v === "string" && /^https:\/\//i.test(v)) || ""
+    : "";
   const video = p.provider === "gemini" && Array.isArray(data.steps)
     ? data.steps.filter((s:Data)=>s.type==="model_output").flatMap((s:Data)=>s.content||[]).find((c:Data)=>c.type==="video") : null;
+  let geminiUri = "";
+  let geminiProtected = "";
+  if (typeof video?.uri === "string" && video.uri.trim()) {
+    const baseOrigin = new URL(p.baseUrl).origin;
+    const rawUri = video.uri.trim();
+    const resolved = /^https:\/\//i.test(rawUri) ? new URL(rawUri)
+      : new URL(p.baseUrl + "/" + rawUri.replace(/^\/+/, ""));
+    if (resolved.origin === baseOrigin && /\/files\/[^/]+$/i.test(resolved.pathname) && !resolved.pathname.endsWith(":download")) {
+      resolved.pathname += ":download";
+      if (!resolved.searchParams.has("alt")) resolved.searchParams.set("alt", "media");
+      geminiProtected = resolved.origin + resolved.pathname;
+    } else if (resolved.origin === baseOrigin) {
+      geminiProtected = resolved.origin + resolved.pathname;
+    }
+    geminiUri = resolved.href;
+  }
   const state = statusText(p.provider,data);
-  const status = state === "running" && (link || video?.data) && !data.status && !data.state ? "done" : state;
+  const status = state === "running" && (link || publicOpenRouterUrl || geminiUri || video?.data) && !data.status && !data.state ? "done" : state;
   const content = ["videos","videosjson","openrouter"].includes(p.provider);
   const mediaPath = "/videos/"+encodeURIComponent(task)+"/content";
-  if (status === "done" && !link && !video?.data && !content) upstream("任务完成但未找到视频地址，请检查模型的输出格式。");
+  if (status === "done" && !link && !publicOpenRouterUrl && !geminiUri && !video?.data && !content) upstream("任务完成但未找到视频地址，请检查模型的输出格式。");
   return { p, record:job(id,status,undefined,status === "failed" ? "视频平台处理失败，请到平台核对任务 "+task : ""),
-    url:link || p.baseUrl+mediaPath, inline:video?.data, protectedPath:content ? p.baseUrl+mediaPath : "" };
+    url:link || publicOpenRouterUrl || geminiUri || p.baseUrl+mediaPath,
+    publicUrl: publicOpenRouterUrl || (link && !content && !geminiProtected ? link : ""),
+    inline:geminiUri ? undefined : video?.data,
+    protectedPath:geminiProtected || (content ? p.baseUrl+mediaPath : "") };
+}
+export async function inspectJob(base:string,key:string,id:string,bucket?:R2Bucket) {
+  const result = await query(base,key,id,bucket);
+  let publicUrl = "";
+  if (result.record.has_video && result.publicUrl) {
+    try { publicUrl = safe(result.publicUrl).href; } catch { /* fall through */ }
+  }
+  return { job: result.record, publicUrl, queryResult: result };
+}
+export async function downloadFromQuery(result: Awaited<ReturnType<typeof query>>, key: string, method = "GET") {
+  if (!result.record.has_video) throw new H3ApiError(409,"not_ready","视频尚未完成。");
+  if (typeof result.inline === "string") {
+    const native=(Uint8Array as any).fromBase64;
+    const bytes=native ? native(result.inline) : Uint8Array.from(atob(result.inline),ch=>ch.charCodeAt(0));
+    const headers={"Content-Type":"video/mp4","Content-Length":String(bytes.byteLength)};
+    return new Response(method==="HEAD" ? null : bytes,{headers});
+  }
+  let target=safe(result.url);
+  for(let i=0;i<5;i++) {
+    const privateContent=i===0 && target.origin+target.pathname===result.protectedPath;
+    const headers=new Headers(privateContent ? apiHeaders(result.p.provider,key) : {});
+    const options={headers,redirect:"manual",signal:AbortSignal.timeout(120000)} as const;
+    const res=await fetch(target.href,{...options,method});
+    if(res.status===416 || (res.ok && isMediaType("video",res.headers.get("Content-Type")))) return res;
+    await res.body?.cancel();
+    const next=res.headers.get("Location");
+    if(!next || ![301,302,303,307,308].includes(res.status)) break;
+    target=safe(new URL(next,target).href);
+  }
+  return upstream("无法下载视频，请在平台核对视频有效期或访问权限。");
 }
 export async function getJob(base:string,key:string,id:string,bucket?:R2Bucket) {
   return (await query(base,key,id,bucket)).record;
@@ -413,6 +492,7 @@ export async function create(base:string,key:string,input:H3CreateJobPayload,req
       else recent.delete(name);
       throw e;
     }
+    if (e instanceof H3ApiError && e.code==="video_uncertain") throw e;
     throw new H3ApiError(502,"video_uncertain","暂时无法确认视频平台是否已接单，请先核对官网记录，避免重复扣费。");
   }
   receipt.id=id;

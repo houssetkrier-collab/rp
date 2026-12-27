@@ -9,7 +9,7 @@ import { Bucket, FixedLengthStream, HTMLRewriter } from "./platform.mjs";
 
 const ADDON_JS = await readFile(new URL("../page/h3-video.js", import.meta.url), "utf8");
 const VISUAL_PROFILES_KEY = "rp_hub_h3_visual_profiles_v1";
-const ADDON_VERSION = "3.1.0";
+const ADDON_VERSION = "3.2.0";
 const AUTH_COOKIE_NAME = "__h3_auth";
 const MAX_IMAGE_BYTES = 20 * 1024 ** 2;
 const MAX_VIDEO_BYTES = 64 * 1024 ** 2;
@@ -4176,7 +4176,8 @@ test("RunningHub RP switches providers, uploads a reference, submits once and st
   await run(config, jsonBody({ provider: "runninghub", apiKey: "wrong" }), 400);
   assert.equal(jar.size, 0);
   const saved = await run(config, jsonBody({ provider: "runninghub", apiKey: key }));
-  assert.equal(saved.presets.length, 4);
+  assert.equal(saved.presets.length, 12);
+  assert.ok(saved.presets.some(p => p.name === "rh_wan_3_portrait" && !p.maxImages));
   assert.equal((await run(api + "/status")).provider, "runninghub");
   const form = new FormData();
   form.set("kind", "image");
@@ -4193,4 +4194,76 @@ test("RunningHub RP switches providers, uploads a reference, submits once and st
   const old = await run(config, jsonBody({ baseUrl: site.H3_BASE_URL }));
   assert.equal(old.provider, "h3");
   assert.equal((await run(api + "/jobs/" + job.id)).job.prompt, payload.prompt);
+});
+
+test("RP multi-platform config, custom gateway, task lookup and protected downloads", async t => {
+  const site = { H3_BASE_URL: "https://h3.example", H3_CARD_CODE: "server-only" };
+  const ctx = makeContext(), key = "demo-openrouter-key", gateway = "https://gateway.example/custom/v1";
+  let cookie = "", submissions = 0, downloads = 0;
+  async function run(path, init = {}, expected = 200) {
+    const headers = new Headers(init.headers);
+    headers.set("Cookie", cookie);
+    const res = await worker.fetch(req(path, { ...init, headers }), site, ctx);
+    assert.equal(res.status, expected, res.status !== expected ? await res.clone().text() : "");
+    const values = res.headers.getSetCookie();
+    if (values.length) cookie = values.map(x => x.split(";")[0]).join("; ");
+    if (path.startsWith("/__h3/media")) return res.text();
+    const data = await res.json();
+    assert.ok(!JSON.stringify(data).includes(key));
+    return data;
+  }
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const headers = new Headers(init.headers);
+    if (String(url) === "https://cdn.example/movie.mp4") {
+      assert.equal(headers.has("Authorization"), false);
+      downloads++;
+      return new Response(bytes, { headers: { "Content-Type": "video/mp4", "Content-Length": String(bytes.length) } });
+    }
+    assert.equal(headers.get("Authorization"), "Bearer " + key);
+    if (String(url) === gateway + "/videos/abc/content?index=0")
+      return Response.redirect("https://cdn.example/movie.mp4", 302);
+    if (String(url) === gateway + "/videos/abc")
+      return Response.json({ id:"abc", status:"completed", unsigned_urls:[gateway + "/videos/abc/content?index=0"] });
+    assert.equal(String(url), gateway + "/videos");
+    assert.deepEqual(JSON.parse(init.body), { model:"custom/veo", prompt:"海上日出", duration:6, aspect_ratio:"16:9" });
+    submissions++;
+    return Response.json({ id:"abc", status:"pending" });
+  });
+  const settings = { provider:"openrouter", baseUrl:gateway + "/videos", model:"custom/veo", times:[4,6,8] };
+  const saved = await run(api + "/config", jsonBody({ ...settings, apiKey:key }));
+  assert.equal(saved.baseUrl, gateway);
+  assert.equal((await run(api + "/status")).provider, "openrouter");
+  await run(api + "/config", jsonBody({ ...settings, baseUrl:"https://other.example/v1" }), 400);
+  const payload = { preset:saved.presets[0].name, seconds:6, prompt:"海上日出", idempotencyKey:"check-1" };
+  const {job} = await run(api + "/jobs", jsonBody(payload));
+  assert.equal((await run(api + "/jobs/" + job.id)).job.status,"done");
+  const resaved = await run(api + "/config", jsonBody({ ...settings, times:[6] }));
+  assert.equal(resaved.accountScope, saved.accountScope);
+  assert.equal(await run("/__h3/media/" + job.id), "0123456789");
+  assert.deepEqual([submissions, downloads], [1,1]);
+});
+
+test("RP multi-platform drawer loads models, durations and clears keys on switch", async t => {
+  const { $, window } = await openAddon(t, { setup(win) {
+    const original = win.fetch;
+    win.fetch = (url, init) => String(url).endsWith("/video/models")
+      ? Promise.resolve(Response.json({ items:[{ id:"custom/veo", times:[4,6,8], frames:2 }] }))
+      : original(url, init);
+  } });
+  $("#edit-conn").click();
+  function change(selector,value) {
+    $(selector).value = value;
+    $(selector).dispatchEvent(new window.Event("change"));
+  }
+  change("#h3-provider","openrouter");
+  assert.equal($("#video-options").hidden, false);
+  $("#h3-card-code").value = "demo-key";
+  $("#video-list").click();
+  await settleAddon();
+  change("#video-model-menu","custom/veo");
+  assert.equal($("#video-model").value, "custom/veo");
+  assert.equal($("#video-times").value, "4, 6, 8");
+  change("#h3-provider","h3");
+  assert.equal($("#video-options").hidden, true);
+  assert.equal($("#h3-card-code").value, "");
 });

@@ -865,7 +865,7 @@ async function proxy(request, env, ctx, url) {
         .transform(new Response(response.body, { status: response.status, headers: h }));
 }
 // H3 视频认证。媒体标签和下载链接依靠同源 HttpOnly Cookie。
-const H3_ADDON_VERSION = '3.1.0';
+const H3_ADDON_VERSION = '3.2.0';
 const H3_AUTH_COOKIE = '__h3_auth';
 const H3_COOKIE_AGE = 30 * 24 * 60 * 60;
 const H3_PRESET_CACHE_MS = 60_000;
@@ -1194,6 +1194,7 @@ function normalizeH3Presets(rawList) {
     ];
 }
 async function fetchH3Presets(baseUrl, cardCode, env, bypassCache = false, strict = false) {
+    if (RPFilmStudio.video.matches(baseUrl)) return RPFilmStudio.video.presets(baseUrl);
     if (baseUrl === RPFilmStudio.rh.base) return RPFilmStudio.rh.presets(cardCode, strict || bypassCache);
     const normalizedBase = normalizeH3BaseUrl(baseUrl);
     const cacheMap = env ? state(env).h3Presets : null;
@@ -1230,6 +1231,7 @@ async function uploadH3Asset(baseUrl, cardCode, input) {
     if (input.file.size > maxBytes) {
         throw new H3ApiError(413, "file_too_large", `文件体积超出限制（最大 ${Math.round(maxBytes / 1024 / 1024)}MB）`);
     }
+    if (RPFilmStudio.video.matches(baseUrl)) return RPFilmStudio.video.imageRef(baseUrl, input.file, input.filename);
     if (baseUrl === RPFilmStudio.rh.base) return RPFilmStudio.rh.upload(cardCode, input.filename, () => input.file.size, input.file);
     const mime = input.file.type || "application/octet-stream";
     try {
@@ -1321,6 +1323,7 @@ async function uploadH3Asset(baseUrl, cardCode, input) {
     return uploadH3Multipart(baseUrl, cardCode, input.kind, input.filename, ()=>blob.size, formData);
 }
 async function uploadH3Multipart(baseUrl, cardCode, kind, filename, size, body, boundary) {
+    if (RPFilmStudio.video.matches(baseUrl)) throw new H3ApiError(400, "invalid_job", "该视频服务仅接受文字或图片输入。");
     if (baseUrl === RPFilmStudio.rh.base) return RPFilmStudio.rh.upload(cardCode, filename, size, body, boundary);
     const endpointPath = kind === "image" ? "/uploads" : "/uploads/" + kind;
     const response = await fetch(apiUrl(baseUrl, endpointPath), {
@@ -1423,7 +1426,8 @@ function normalizeJob(job, expectedId) {
         client_request_id: string(job.client_request_id)
     };
 }
-async function getH3Job(baseUrl, cardCode, h3JobId) {
+async function getH3Job(baseUrl, cardCode, h3JobId, bucket) {
+    if (RPFilmStudio.video.matches(baseUrl)) return RPFilmStudio.video.getJob(baseUrl, cardCode, h3JobId, bucket);
     if (baseUrl === RPFilmStudio.rh.base) return RPFilmStudio.rh.getJob(cardCode, h3JobId);
     const response = await fetch(apiUrl(baseUrl, `/jobs/${h3JobId}`), {
         headers: authHeaders(cardCode),
@@ -1457,6 +1461,7 @@ async function findH3JobByRequestId(baseUrl, cardCode, clientRequestId) {
     return { supported: true, job: null };
 }
 async function cancelH3Job(baseUrl, cardCode, h3JobId) {
+    if (RPFilmStudio.video.matches(baseUrl)) throw new H3ApiError(409, "video_cancel", "请到视频平台核对在途任务。");
     if (baseUrl === RPFilmStudio.rh.base) return RPFilmStudio.rh.unsupportedCancel();
     const response = await fetch(apiUrl(baseUrl, `/jobs/${h3JobId}/cancel`), {
         method: "POST",
@@ -1468,7 +1473,7 @@ async function cancelH3Job(baseUrl, cardCode, h3JobId) {
     return normalizeJob(data.job, h3JobId);
 }
 async function deleteH3Job(baseUrl, cardCode, h3JobId) {
-    if (baseUrl === RPFilmStudio.rh.base) return;
+    if (baseUrl === RPFilmStudio.rh.base || RPFilmStudio.video.matches(baseUrl)) return;
     const response = await fetch(apiUrl(baseUrl, `/jobs/${h3JobId}`), {
         method: "DELETE",
         headers: authHeaders(cardCode),
@@ -1484,7 +1489,8 @@ async function deleteH3Job(baseUrl, cardCode, h3JobId) {
     }
     await response.body?.cancel();
 }
-async function fetchH3Media(baseUrl, cardCode, h3JobId, kind, download = false, rangeHeader, method = "GET", ifRange) {
+async function fetchH3Media(baseUrl, cardCode, h3JobId, kind, download = false, rangeHeader, method = "GET", ifRange, bucket) {
+    if (RPFilmStudio.video.matches(baseUrl)) return RPFilmStudio.video.media(baseUrl, cardCode, h3JobId, kind, rangeHeader, method, ifRange, bucket);
     if (baseUrl === RPFilmStudio.rh.base) return RPFilmStudio.rh.media(cardCode, h3JobId, kind, rangeHeader, method, ifRange);
     const suffix = kind === "video" ? `/jobs/${h3JobId}/video${download ? "?download=1" : ""}` : `/jobs/${h3JobId}/poster`;
     const rangeHeaders = {};
@@ -1803,7 +1809,7 @@ async function readH3Meta(bucket, id) {
 async function h3AccountScope(baseUrl, cardCode) {
     if (!baseUrl || !cardCode) return '';
     let normalized;
-    try { normalized = normalizeH3BaseUrl(baseUrl); } catch { return ''; }
+    try { normalized = RPFilmStudio.video.matches(baseUrl) ? RPFilmStudio.video.account(baseUrl) : normalizeH3BaseUrl(baseUrl); } catch { return ''; }
     return (await hash(normalized + '\0' + cardCode)).slice(0, 24);
 }
 
@@ -1991,7 +1997,7 @@ async function persistH3Job(env, baseUrl, cardCode, job, extraCharacter = '', ex
             return saved;
         }
         if (!(await bucket.head(keys.video))?.size) {
-            const video = await fetchH3Media(baseUrl, cardCode, id, 'video', true);
+            const video = await fetchH3Media(baseUrl, cardCode, id, 'video', true, null, 'GET', null, bucket);
             await putH3Media(bucket, keys.video, video, 'video', H3_VIDEO_LIMIT);
             state(env).storage = null;
         }
@@ -2116,9 +2122,9 @@ async function deleteH3JobEverywhere(env, base, card, id, { currentScope = '', e
         });
     }
 
-    if (base === RPFilmStudio.rh.base) {
+    if (base === RPFilmStudio.rh.base || RPFilmStudio.video.matches(base)) {
         if (bucket) await deleteH3JobFromR2(env, id);
-        return { deleted: true, r2Deleted: Boolean(bucket), upstreamDeleted: false, warning: "已移除本站记录，RunningHub 官网任务不受影响。" };
+        return { deleted: true, r2Deleted: Boolean(bucket), upstreamDeleted: false, warning: "已移除本站记录，服务商的任务不受影响。" };
     }
     if (bucket && (hasR2State || alreadyDeleted)) {
         if (hasR2State) await deleteH3JobFromR2(env, id);
@@ -2464,6 +2470,11 @@ async function uploadH3Reference(request, base, card, origin) {
         if (kind !== 'image' || typeof imageUrl !== 'string') {
             throw new H3ApiError(400, 'invalid_upload', '请提供 HTTPS 图片链接和 image 类型');
         }
+        if (RPFilmStudio.video.matches(base) && JSON.parse(base.slice(6)).provider === "luma") {
+            const url = assertSafeExternalImageUrl(imageUrl);
+            if (url.origin === origin) throw new H3ApiError(400, "invalid_job", "请使用外部公开图片链接。");
+            return { ref: url.href, name: "reference", size: 0, seconds: null };
+        }
         return uploadH3Asset(base, card, { ...await fetchH3ReferenceImage(imageUrl, origin), kind });
     }
     throw new H3ApiError(415, 'unsupported_content_type', '请使用 multipart/form-data 或 application/json');
@@ -2512,7 +2523,7 @@ async function h3ReadJob(env, ctx, base, card, id, { currentScope = '', expected
     if (meta) return h3JobDetails(normalizeJob({ id, status: 'done' }), meta);
     const storedCtx = bucket ? await readH3Context(bucket, id) : null;
     assertH3JobAccount(storedCtx?.accountScope, expectedScope, currentScope);
-    const job = await getH3Job(base, requireH3Card(card), id);
+    const job = await getH3Job(base, requireH3Card(card), id, bucket);
     if (bucket && job.status === 'done' && job.has_video && !state(env).h3Persisting.has(id)) {
         background(ctx, persistH3Job(env, base, card, job, '', null, currentScope));
     }
@@ -2533,7 +2544,7 @@ async function h3ReadMedia(request, bucket, base, card, id, kind, download, reda
         assertH3JobAccount('', expectedScope, currentScope);
     }
     const response = await fetchH3Media(base, requireH3Card(card), id, kind, download,
-        request.method === 'GET' ? request.headers.get('range') : null, request.method, request.headers.get('if-range'));
+        request.method === 'GET' ? request.headers.get('range') : null, request.method, request.headers.get('if-range'), bucket);
     const rawType = response.headers.get('content-type');
     if (response.status !== 416 && (![200, 206].includes(response.status) || !isMediaType(kind, rawType))) {
         await response.body?.cancel();
@@ -2599,7 +2610,18 @@ async function h3(request, env, ctx, url) {
     const envCard = String(env.H3_CARD_CODE || '').trim();
     const rh = RPFilmStudio.rh;
     const rhKey = readH3Cookie(request, rh.keyCookie);
-    const usingRH = readH3Cookie(request, rh.modeCookie) === "runninghub";
+    const video = RPFilmStudio.video;
+    const mode = readH3Cookie(request, rh.modeCookie);
+    const usingRH = mode === "runninghub";
+    const savedVideo = id => video.supported(id) && video.restore(id, readH3Cookie(request, video.cookie(id)), origin);
+    const videoProfiles = () => Object.fromEntries(video.names.flatMap(id => {
+        const profile = savedVideo(id);
+        return profile ? [[id, profile.settings]] : [];
+    }));
+    const external = savedVideo(mode);
+    const videoBase = external ? video.route(external.settings) : "";
+    const managed = usingRH || Boolean(external);
+
     const cookieCard = readH3Cookie(request, H3_CARD_COOKIE);
     const rawCookieBase = readH3Cookie(request, H3_BASE_COOKIE);
     let cookieBase = '';
@@ -2647,21 +2669,22 @@ async function h3(request, env, ctx, url) {
         if (method === 'GET' && path === '/__h3/api/status') {
             const authed = await h3Authorized(request, h3Pass, origin);
             const serverBase = await resolveDefaultBase().catch(() => '');
-            const activeBase = usingRH ? rh.base : cookieBase || serverBase;
+            const activeBase = external ? videoBase : usingRH ? rh.base : cookieBase || serverBase;
             const hasCustomBase = Boolean(cookieBase && cookieBase !== serverBase);
-            const statusCard = usingRH ? rhKey : hasCustomBase ? cookieCard : (cookieCard || envCard);
+            const statusCard = external ? external.apiKey : usingRH ? rhKey : hasCustomBase ? cookieCard : (cookieCard || envCard);
             const statusSource = cookieCard ? 'local' : (!hasCustomBase && serverBase && envCard) ? 'server' : 'none';
             const accountScope = authed ? await h3AccountScope(activeBase, statusCard) : '';
+            const profiles = authed ? videoProfiles() : {};
             return reply({
                 authRequired: Boolean(h3Pass),
                 authenticated: authed,
                 cardConfigured: Boolean(activeBase && statusCard),
-                cardSource: usingRH ? (rhKey ? "local" : "none") : statusSource,
-              ...(authed && (rhKey || usingRH) ? {
-                provider: usingRH ? "runninghub" : "h3", runninghubConfigured: Boolean(rhKey),
-                h3BaseUrl: cookieBase || serverBase, h3Local: Boolean(cookieCard),
-              } : {}),
-                baseUrl: authed ? activeBase : '',
+                cardSource: managed ? (statusCard ? "local" : "none") : statusSource,
+                ...(authed && (rhKey || managed || Object.keys(profiles).length) ? {
+                    provider: external ? mode : usingRH ? "runninghub" : "h3", runninghubConfigured: Boolean(rhKey),
+                    h3BaseUrl: cookieBase || serverBase, h3Local: Boolean(cookieCard), videoProfiles: profiles,
+                } : {}),
+                baseUrl: authed ? external ? external.settings.baseUrl : activeBase : "",
                 defaultBaseUrl: authed ? serverBase : '',
                 serverCardConfigured: Boolean(serverBase && envCard),
                 accountScope,
@@ -2684,6 +2707,22 @@ async function h3(request, env, ctx, url) {
         }
         if (!await h3Authorized(request, h3Pass, origin)) return errorReply(401, 'unauthorized', '请先输入访问口令');
 
+        if (method === "POST" && path === "/__h3/api/video/models") {
+            const body = await readH3Json(request, 16384);
+            const candidate = video.profile(body, savedVideo(body.provider), origin, true);
+            redact = h3Redactor(env, candidate.apiKey);
+            return reply(await video.models(candidate));
+        }
+        if (video.supported(mode) && !external && path !== "/__h3/api/config") {
+            return errorReply(409, "video_expired", "视频平台配置已过期，请重新保存。");
+        }
+        const expected = request.headers.get("x-rp-video-scope");
+        if (method === "POST" && expected && (path === "/__h3/api/jobs" || path === "/__h3/api/uploads" || path === "/__h3/api/studio/projects")) {
+            const server = await resolveDefaultBase().catch(() => "");
+            const current = external ? videoBase : usingRH ? rh.base : cookieBase || server;
+            const key = external ? external.apiKey : usingRH ? rhKey : cookieCard || (current === server ? envCard : "");
+            if (expected !== await h3AccountScope(current, key)) return errorReply(409, "video_changed", "其他窗口已切换视频配置，请刷新后再提交。");
+        }
         if (method === 'POST' && path === '/__h3/api/chat-proxy') {
             if (!h3Pass) return errorReply(403, 'proxy_auth_required', '使用服务端分镜转发需先配置站点访问口令');
             const { endpoint, apiKey = '', payload } = await readH3Json(request, 4 * 1024 * 1024);
@@ -2732,14 +2771,28 @@ async function h3(request, env, ctx, url) {
 
         if (path.startsWith('/__h3/api/studio/')) {
             const server = await resolveDefaultBase().catch(() => '');
-            const card = usingRH ? rhKey : cookieBase && cookieBase !== server ? cookieCard : (cookieCard || envCard);
-            const res = await RPFilmStudio.studio(request, studioEnv, usingRH ? rh.base : cookieBase || server, card);
+            const card = external ? external.apiKey : usingRH ? rhKey : cookieBase && cookieBase !== server ? cookieCard : (cookieCard || envCard);
+            const res = await RPFilmStudio.studio(request, studioEnv, external ? videoBase : usingRH ? rh.base : cookieBase || server, card);
             if (method === 'POST' && res.ok && !path.endsWith('/models') && !path.endsWith('/image')) state(env).storage = null;
             return res;
         }
         const defaultBaseUrl = await resolveDefaultBase();
         if ((path === '/__h3/api/config' || path === '/__h3/api/card') && (method === 'POST' || method === 'DELETE')) {
             const body = method === 'DELETE' ? { clear: true } : await readH3Json(request);
+            if (video.supported(body.provider)) {
+                const next = video.profile(body, savedVideo(body.provider), origin);
+                const encoded = encodeURIComponent(JSON.stringify(next));
+                if (encoded.length > 3700) return errorReply(400, "invalid_job", "配置过长，请缩短地址、密钥或模型名。");
+                const nextBase = video.route(next.settings);
+                redact = h3Redactor(env, next.apiKey);
+                return reply({
+                    ok: true, provider: body.provider, cardConfigured: true, cardSource: "local",
+                    baseUrl: next.settings.baseUrl, defaultBaseUrl, serverCardConfigured: Boolean(defaultBaseUrl && envCard),
+                    runninghubConfigured: Boolean(rhKey), h3BaseUrl: cookieBase || defaultBaseUrl, h3Local: Boolean(cookieCard),
+                    videoProfiles: { ...videoProfiles(), [body.provider]: next.settings },
+                    accountScope: await h3AccountScope(nextBase, next.apiKey), ...video.presets(nextBase)
+                }, 200, [h3Cookie(video.cookie(body.provider), encoded, secure), h3Cookie(rh.modeCookie, body.provider, secure)]);
+            }
             if (body.provider === "runninghub") {
                 const apiKey = rh.readKey(body, rhKey);
                 redact = h3Redactor(env, apiKey);
@@ -2747,7 +2800,7 @@ async function h3(request, env, ctx, url) {
                 return reply({
                     ok: true, provider: "runninghub", cardConfigured: true, cardSource: "local",
                     baseUrl: rh.base, defaultBaseUrl, serverCardConfigured: Boolean(defaultBaseUrl && envCard),
-                    runninghubConfigured: true, h3BaseUrl: cookieBase || defaultBaseUrl, h3Local: Boolean(cookieCard),
+                    runninghubConfigured: true, videoProfiles: videoProfiles(), h3BaseUrl: cookieBase || defaultBaseUrl, h3Local: Boolean(cookieCard),
                     accountScope: await h3AccountScope(rh.base, apiKey),
                     ...verified,
                 }, 200, [
@@ -2771,7 +2824,8 @@ async function h3(request, env, ctx, url) {
                     serverCardConfigured: Boolean(defaultBaseUrl && envCard),
                     accountScope
                 }, 200, [h3CardCookie('', secure), h3BaseCookie('', secure),
-                    h3Cookie(rh.keyCookie, '', secure), h3Cookie(rh.modeCookie, '', secure)]);
+                    h3Cookie(rh.keyCookie, '', secure), h3Cookie(rh.modeCookie, '', secure),
+                    ...video.names.filter(id => readH3Cookie(request, video.cookie(id))).map(id => h3Cookie(video.cookie(id), '', secure))]);
             }
             if (body.cardCode !== undefined && typeof body.cardCode !== 'string') {
                 return errorReply(400, 'invalid_card', '卡密格式无效');
@@ -2789,7 +2843,7 @@ async function h3(request, env, ctx, url) {
                 return errorReply(400, 'invalid_base_url', '请填写 H3 接口地址');
             }
             if (effectiveBase === rh.base) return errorReply(400, "invalid_base_url", "请切换到 RunningHub 模式。");
-            if (usingRH && !nextCard && cookieCard && effectiveBase !== (cookieBase || defaultBaseUrl)) {
+            if (managed && !nextCard && cookieCard && effectiveBase !== (cookieBase || defaultBaseUrl)) {
               return errorReply(400, "invalid_card", "接口地址已更改，请重新填写对应的 H3 卡密。");
             }
             const isCustomBase = effectiveBase !== defaultBaseUrl;
@@ -2809,7 +2863,7 @@ async function h3(request, env, ctx, url) {
                 throw error;
             }
             const cookies = [];
-            if (usingRH) cookies.push(h3Cookie(rh.modeCookie, "", secure));
+            if (mode) cookies.push(h3Cookie(rh.modeCookie, "", secure));
             if (nextCard) cookies.push(h3CardCookie(nextCard, secure));
             cookies.push(h3BaseCookie(validatedBase && validatedBase !== defaultBaseUrl ? validatedBase : '', secure));
             const accountScope = await h3AccountScope(effectiveBase, effectiveCard);
@@ -2818,7 +2872,8 @@ async function h3(request, env, ctx, url) {
                 cardConfigured: true,
                 cardSource: (nextCard || cookieCard) ? 'local' : 'server',
                 baseUrl: effectiveBase,
-                ...(rhKey ? { provider: "h3", runninghubConfigured: true, h3BaseUrl: effectiveBase, h3Local: Boolean(nextCard || cookieCard) } : {}),
+                videoProfiles: videoProfiles(), provider: "h3", runninghubConfigured: Boolean(rhKey),
+                h3BaseUrl: effectiveBase, h3Local: Boolean(nextCard || cookieCard),
                 defaultBaseUrl,
                 serverCardConfigured: Boolean(envCard),
                 accountScope,
@@ -2840,9 +2895,9 @@ async function h3(request, env, ctx, url) {
             return reply({ r2Enabled: true, ...page });
         }
 
-        const base = usingRH ? rh.base : cookieBase || defaultBaseUrl;
+        const base = external ? videoBase : usingRH ? rh.base : cookieBase || defaultBaseUrl;
         const hasCustomBase = base !== defaultBaseUrl;
-        const runtimeCard = usingRH ? rhKey : hasCustomBase ? cookieCard : (cookieCard || envCard);
+        const runtimeCard = external ? external.apiKey : usingRH ? rhKey : hasCustomBase ? cookieCard : (cookieCard || envCard);
         const currentScope = await h3AccountScope(base, runtimeCard);
         redact = h3Redactor(env, runtimeCard);
         if (method === 'GET' && path === '/__h3/api/presets') {
@@ -2857,7 +2912,7 @@ async function h3(request, env, ctx, url) {
             if (!clientRequestId || !/^[\x21-\x7E]{1,255}$/.test(clientRequestId)) {
                 return errorReply(400, 'invalid_client_request_id', '查询任务防重复标识无效');
             }
-            const found = base === rh.base
+            const found = external ? await video.lookup(base, runtimeCard, clientRequestId, bucket) : base === rh.base
                 ? await rh.lookup(requireH3Card(runtimeCard), clientRequestId, bucket)
                 : await findH3JobByRequestId(base, requireH3Card(runtimeCard), clientRequestId);
             if (!found.job) return reply({ supported: found.supported, found: false, job: null });
@@ -2871,25 +2926,26 @@ async function h3(request, env, ctx, url) {
             return reply({ supported: true, found: true, ...h3JobDetails(found.job, meta, { accountScope: currentScope }) });
         }
         if (method === 'POST' && path === '/__h3/api/jobs') {
-            const body = await readH3Json(request);
+            const body = await readH3Json(request, external ? 12 * 1024 * 1024 : undefined);
             const key = body.idempotencyKey;
             if (key !== undefined && (typeof key !== 'string' || key && !/^[\x21-\x7E]{1,255}$/.test(key))) {
                 return errorReply(400, 'invalid_idempotency_key', '任务防重复标识无效');
             }
             const characterName = cleanH3Character(body.characterName || '');
             const payload = buildH3JobPayload(body);
-            const created = base === rh.base
+            if (!external && video.isPreset(payload.preset || "")) return errorReply(409, "video_changed", "视频配置已改变，请刷新后再次选择模型。");
+            const created = external ? await video.create(base, runtimeCard, payload, key || crypto.randomUUID(), bucket) : base === rh.base
                 ? await rh.create(requireH3Card(runtimeCard), payload, key || crypto.randomUUID(), bucket)
                 : await createH3Job(base, requireH3Card(runtimeCard), payload, key || crypto.randomUUID());
-            // RunningHub reference URLs are temporary and signed. Keep them out of the shared archive.
-            const storedInput = base === rh.base
-                ? { preset: payload.preset, seconds: payload.seconds ?? 15 }
+            // Avoid storing signed links or embedded reference images in the shared archive.
+            const storedInput = managed
+                ? { preset: payload.preset, seconds: payload.seconds ?? (external ? external.settings.times[0] : rh.defaultSeconds(payload.preset)) }
                 : sanitizeH3JobInput(body, payload);
-            const normalizedBase = normalizeH3BaseUrl(base);
+            const normalizedBase = external ? external.settings.baseUrl : normalizeH3BaseUrl(base);
             if (bucket && (characterName || storedInput || currentScope)) {
                 await bucket.put(h3Keys(created.job.id).ctx, JSON.stringify({
                     characterName,
-                    ...(base === rh.base ? { prompt: payload.prompt.slice(0, 16000) } : {}),
+                    ...(managed ? { prompt: payload.prompt.slice(0, 16000) } : {}),
                     ...(storedInput ? { input: storedInput } : {}),
                     ...(currentScope ? { accountScope: currentScope, baseUrl: normalizedBase } : {})
                 }), {
@@ -2963,7 +3019,7 @@ async function h3(request, env, ctx, url) {
                 const body = await readH3Json(request).catch(() => ({}));
                 const storedCtx = await readH3Context(bucket, id);
                 assertH3JobAccount(storedCtx?.accountScope, body?.accountScope || queryScope, currentScope);
-                const job = await getH3Job(base, requireH3Card(runtimeCard), id);
+                const job = await getH3Job(base, requireH3Card(runtimeCard), id, bucket);
                 if (job.status !== 'done' || !job.has_video) return errorReply(400, 'job_not_ready', '任务尚未生成可保存的成片');
                 return reply(h3JobDetails(job, await persistH3Job(env, base, runtimeCard, job, cleanH3Character(body?.characterName || ''), body?.input || null, currentScope)));
             }
@@ -3039,12 +3095,13 @@ var RPFilmStudio = (() => {
   var stdin_exports = {};
   __export(stdin_exports, {
     H3ApiError: () => H3ApiError,
-    models: () => models2,
+    models: () => models3,
     provider: () => provider,
     rh: () => runninghub_exports,
     standalone: () => standalone,
     studio: () => studio,
-    studioReady: () => studioReady
+    studioReady: () => studioReady,
+    video: () => video_platforms_exports
   });
 
   // src/auth.ts
@@ -3331,8 +3388,8 @@ var RPFilmStudio = (() => {
   var presetCache = /* @__PURE__ */ new Map();
   async function presetCacheKey(baseUrl, cardCode) {
     const digest3 = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(cardCode));
-    const hex = Array.from(new Uint8Array(digest3), (b) => b.toString(16).padStart(2, "0")).join("");
-    return `${baseUrl}:${hex}`;
+    const hex2 = Array.from(new Uint8Array(digest3), (b) => b.toString(16).padStart(2, "0")).join("");
+    return `${baseUrl}:${hex2}`;
   }
   async function fetchH3Presets(baseUrl, cardCode, bypassCache = false, strict = false) {
     const normalizedBase = normalizeH3BaseUrl(baseUrl);
@@ -3351,11 +3408,11 @@ var RPFilmStudio = (() => {
       throw new H3ApiError(400, "invalid_base_url", "该地址未返回有效的 H3 预设列表，请核对接口地址");
     }
     const rawList = Array.isArray(data?.presets) ? data.presets : [];
-    const presets2 = normalizeH3Presets(rawList);
-    if (strict && !presets2.some((item) => item.available && item.inputKind === "text")) {
+    const presets3 = normalizeH3Presets(rawList);
+    if (strict && !presets3.some((item) => item.available && item.inputKind === "text")) {
       throw new H3ApiError(400, "no_available_presets", "接口未返回可用的视频生成预设，请检查 H3 地址、卡密权限或服务状态。");
     }
-    const result = rawList.length === 0 ? { presets: H3_DEFAULT_PRESETS, source: "fallback" } : { presets: presets2, source: "live" };
+    const result = rawList.length === 0 ? { presets: H3_DEFAULT_PRESETS, source: "fallback" } : { presets: presets3, source: "live" };
     for (const [k, entry] of presetCache) {
       if (entry.until <= Date.now()) presetCache.delete(k);
     }
@@ -3503,31 +3560,31 @@ var RPFilmStudio = (() => {
     const data = await readJsonOrThrow(response);
     return { job: normalizeJob(data.job), replayed: data.replayed === true };
   }
-  function normalizeJob(job, expectedId) {
-    if (!job || !isH3JobId(job.id) || expectedId !== void 0 && String(job.id) !== String(expectedId) || !["pending", "running", "done", "failed", "cancelled"].includes(job.status)) {
+  function normalizeJob(job2, expectedId) {
+    if (!job2 || !isH3JobId(job2.id) || expectedId !== void 0 && String(job2.id) !== String(expectedId) || !["pending", "running", "done", "failed", "cancelled"].includes(job2.status)) {
       throw new H3ApiError(502, "h3_invalid_job", "H3 返回的任务数据无效");
     }
     const string = (value) => typeof value === "string" ? value : "";
     const number = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
     return {
-      id: job.id,
-      status: job.status,
-      preset: string(job.preset),
-      workflow_id: string(job.workflow_id),
-      prompt: string(job.prompt),
-      width: number(job.width),
-      height: number(job.height),
-      seconds: number(job.seconds),
-      sampler_steps: number(job.sampler_steps),
-      interpolate: typeof job.interpolate === "boolean" ? job.interpolate : null,
-      progress: string(job.progress),
-      error: string(job.error),
-      has_video: job.has_video === true,
-      has_poster: job.has_poster === true,
-      created_at: string(job.created_at),
-      started_at: string(job.started_at),
-      finished_at: string(job.finished_at),
-      client_request_id: string(job.client_request_id)
+      id: job2.id,
+      status: job2.status,
+      preset: string(job2.preset),
+      workflow_id: string(job2.workflow_id),
+      prompt: string(job2.prompt),
+      width: number(job2.width),
+      height: number(job2.height),
+      seconds: number(job2.seconds),
+      sampler_steps: number(job2.sampler_steps),
+      interpolate: typeof job2.interpolate === "boolean" ? job2.interpolate : null,
+      progress: string(job2.progress),
+      error: string(job2.error),
+      has_video: job2.has_video === true,
+      has_poster: job2.has_poster === true,
+      created_at: string(job2.created_at),
+      started_at: string(job2.started_at),
+      finished_at: string(job2.finished_at),
+      client_request_id: string(job2.client_request_id)
     };
   }
   async function getH3Job(baseUrl, cardCode, h3JobId) {
@@ -3595,6 +3652,7 @@ var RPFilmStudio = (() => {
   __export(runninghub_exports, {
     base: () => base,
     create: () => create,
+    defaultSeconds: () => defaultSeconds,
     getJob: () => getJob,
     isOfficial: () => isOfficial,
     keyCookie: () => keyCookie,
@@ -3613,7 +3671,11 @@ var RPFilmStudio = (() => {
   var isOfficial = (host) => /(?:^|\.)runninghub\.(?:cn|ai)\.?$/i.test(host);
   var models = [
     { id: "minimax_h3", label: "MiniMax H3", path: "minimax/hailuo-h3", resolution: "2K", end: 15 },
-    { id: "seedance_25", label: "Seedance 2.5", path: "bytedance/seedance-2.5-token", resolution: "720p", end: 30 }
+    { id: "seedance_25", label: "Seedance 2.5", path: "bytedance/seedance-2.5-token", resolution: "720p", end: 30 },
+    { id: "seedance_25_flash", label: "Seedance 2.5 Flash", path: "bytedance/seedance-2.5-flash-token", resolution: "720p", end: 30 },
+    { id: "kling_3", label: "可灵 3.0", path: "kling-v3.0-std/text-to-video", resolution: "标准", end: 15, text: true },
+    { id: "wan_3", label: "万相 3.0", path: "alibaba/wan-3.0/text-to-video", resolution: "720P", end: 30, text: true },
+    { id: "vidu_q3", label: "Vidu Q3 Turbo", path: "vidu/text-to-video-q3-turbo", resolution: "720p", end: 16, text: true }
   ];
   var catalog = models.flatMap((model) => [false, true].map((vertical) => {
     const preset = {
@@ -3622,15 +3684,16 @@ var RPFilmStudio = (() => {
       family: "direct",
       inputKind: "text",
       available: true,
-      maxImages: 9,
-      maxRefVideos: 3,
-      maxRefAudios: 3,
-      defaultSeconds: 15,
-      durations: model.end === 30 ? [5, 10, 15, 20, 25, 30] : [5, 10, 15],
-      description: "RunningHub 按实际用量计费。支持文字和多模态参考，上传链接约 1 天有效。"
+      maxImages: model.text ? 0 : 9,
+      maxRefVideos: model.text ? 0 : 3,
+      maxRefAudios: model.text ? 0 : 3,
+      defaultSeconds: model.text ? 5 : 15,
+      durations: model.end === 16 ? [5, 8, 10, 15, 16] : model.end === 30 ? [5, 10, 15, 20, 25, 30] : [5, 10, 15],
+      description: model.text ? "该档位仅支持文字输入，按 RunningHub 实际用量计费。" : "RunningHub 按实际用量计费。支持文字和多模态参考，上传链接约 1 天有效。"
     };
     return { model, preset, ratio: vertical ? "9:16" : "16:9" };
   }));
+  var defaultSeconds = (name) => catalog.find((x) => x.preset.name === name)?.preset.defaultSeconds ?? 15;
   function invalid(message) {
     throw new H3ApiError(400, "invalid_job", message);
   }
@@ -3729,6 +3792,10 @@ var RPFilmStudio = (() => {
     const imageUrls = refs(p.images, preset.maxImages);
     const videoUrls = refs(p.ref_videos, preset.maxRefVideos);
     const audioUrls = refs(p.ref_audios, preset.maxRefAudios);
+    if (model.text) {
+      const opts = model.id === "kling_3" ? { cfgScale: 0.5, sound: true, multiShot: false, shotType: "customize" } : model.id === "vidu_q3" ? { style: "general", resolution: model.resolution, audio: true } : { resolution: model.resolution, audio: true, promptExtend: true };
+      return { path: "/openapi/v2/" + model.path, body: { prompt: p.prompt, duration: String(seconds), aspectRatio: ratio, ...opts } };
+    }
     const minimax = model.id === "minimax_h3";
     const mode = imageUrls || videoUrls || audioUrls ? minimax ? "multimodal-to-video" : "multimodal-video" : "text-to-video";
     return {
@@ -3764,7 +3831,7 @@ var RPFilmStudio = (() => {
       workflow_id: "",
       width: null,
       height: null,
-      seconds: input ? input.seconds ?? 15 : null,
+      seconds: input ? input.seconds ?? defaultSeconds(input.preset) : null,
       sampler_steps: null,
       interpolate: null,
       progress: "",
@@ -3839,16 +3906,16 @@ var RPFilmStudio = (() => {
       const old = await readReceipt(name, bucket);
       if (old && old.fingerprint !== receipt.fingerprint) invalid("请为新的生成任务使用新的请求标识。");
       if (!old?.id) throw new H3ApiError(409, "rh_uncertain", "这次提交可能已受理，请先核对 RunningHub 任务记录，避免重复付费。");
-      const job2 = await getJob(key, old.id);
-      return { job: { ...job2, prompt: input.prompt || "", preset: input.preset || "", seconds: input.seconds ?? 15 }, replayed: true };
+      const job3 = await getJob(key, old.id);
+      return { job: { ...job3, prompt: input.prompt || "", preset: input.preset || "", seconds: input.seconds ?? defaultSeconds(input.preset) }, replayed: true };
     }
     if (!bucket) {
       if (recent.size >= 256) recent.delete(recent.keys().next().value);
       recent.set(name, receipt);
     }
-    let job;
+    let job2;
     try {
-      job = jobOf(await send(key, path, body), input);
+      job2 = jobOf(await send(key, path, body), input);
     } catch (e) {
       if (e instanceof H3ApiError && ["provider_rejected", "invalid_card", "rh_busy"].includes(e.code)) {
         if (bucket) await bucket.delete(name);
@@ -3857,30 +3924,618 @@ var RPFilmStudio = (() => {
       }
       throw new H3ApiError(502, "rh_uncertain", "暂时无法确认 RunningHub 是否已接单，请先到官网核对任务，避免重复付费。");
     }
-    receipt.id = String(job.id);
+    receipt.id = String(job2.id);
     if (bucket) await bucket.put(name, JSON.stringify(receipt)).catch(() => void 0);
-    return { job, replayed: false };
+    return { job: job2, replayed: false };
+  }
+
+  // rp:video-platforms
+  var video_platforms_exports = {};
+  __export(video_platforms_exports, {
+    account: () => account,
+    cookie: () => cookie,
+    create: () => create2,
+    getJob: () => getJob2,
+    imageRef: () => imageRef,
+    isPreset: () => isPreset,
+    lookup: () => lookup2,
+    matches: () => matches,
+    media: () => media2,
+    models: () => models2,
+    names: () => names,
+    presets: () => presets2,
+    profile: () => profile,
+    restore: () => restore,
+    route: () => route,
+    supported: () => supported
+  });
+
+  // rp:video-catalog
+  var videoCatalog = {
+    videos: { label: "中转站 · /v1/videos", url: "", models: [], times: [4, 8, 12], path: "/videos", list: "/models", frames: 1, note: "使用 multipart 表单，支持首帧。填中转站的 /v1 根地址和视频模型 ID。" },
+    videosjson: { label: "中转站 · /v1/videos（JSON）", url: "", models: [], times: [4, 8, 12], path: "/videos", list: "/models", note: "适用于要求 JSON、seconds 和 size 的中转站。" },
+    newapi: { label: "New API · /v1/video/generations", url: "", models: [], times: [5, 10, 15], path: "/video/generations", list: "/models", frames: 1, note: "JSON 通用视频协议。只填你的站点已开通的模型 ID。" },
+    openrouter: { label: "OpenRouter", url: "https://openrouter.ai/api/v1", models: ["bytedance/seedance-2.5", "google/veo-3.1", "alibaba/wan-3.0", "minimax/hailuo-3", "runway/gen-4.5"], times: [5, 10, 15, 30], path: "/videos", list: "/videos/models", frames: 2, note: "获取目录后选择模型，可同步可用时长、横竖比例和首尾帧支持。" },
+    ark: { label: "火山方舟 · Seedance", url: "https://ark.cn-beijing.volces.com/api/v3", models: [], times: [5, 10, 15], path: "/contents/generations/tasks", frames: 2, note: "填写方舟控制台提供的模型 ID 或推理接入点 ep-…，可用首尾帧。" },
+    dashscope: { label: "阿里云百炼 · 万相 / 可灵", url: "https://dashscope.aliyuncs.com/api/v1", models: ["wan2.6-t2v", "wan2.6-i2v", "wan2.7-t2v", "wan2.7-i2v", "kling/kling-v4-video-generation"], times: [5, 10, 15], path: "/services/aigc/video-generation/video-synthesis", frames: 1, note: "按空间地域填写百炼地址。图生视频请选 i2v 模型；可灵使用百炼 Key。" },
+    minimax: { label: "MiniMax 官方 · H3", url: "https://api.minimax.io/v2", models: ["MiniMax-H3", "MiniMax-H3-Highspeed", "MiniMax-H3-Lite", "MiniMax-H3-Max", "MiniMax-H3-Max-Turbo"], times: [5, 10, 15], path: "/video_generation", frames: 2, note: "官方 V2，768P，可用首尾帧。国内账户按控制台填写地址。" },
+    siliconflow: { label: "硅基流动", url: "https://api.siliconflow.cn/v1", models: ["MiniMaxAI/MiniMax-H3"], times: [5, 10, 15], path: "/video/submit", list: "/models", note: "使用视频提交与查询接口，默认 768p 文生视频。" },
+    vidu: { label: "Vidu", url: "https://api.vidu.com/ent/v2", models: ["viduq3-pro", "viduq3-turbo"], times: [5, 8, 10, 15, 16], path: "/text2video", frames: 1, note: "支持文生视频和单图首帧。使用 Vidu 开放平台的 API Key。" },
+    pixverse: { label: "PixVerse", url: "https://app-api.pixverse.ai/openapi/v2", models: ["v6", "v6-max", "v7"], times: [5, 8, 10], path: "/video/text/generate", note: "文生视频，默认 720p。" },
+    tencent: { label: "腾讯云 · 混元生视频", url: "https://vclm.tencentcloudapi.com", models: ["SubmitHunyuanToVideoJob"], fixed: true, times: [], path: "/", note: "使用 SecretId 与 SecretKey，官方固定接口。720p 文生视频，时长、比例由服务决定，提示词最多 200 字。" },
+    runway: { label: "Runway", url: "https://api.dev.runwayml.com/v1", models: ["gen4.5", "gen4_turbo"], times: [5, 8, 10], path: "/text_to_video", frames: 1, note: "Gen-4.5 支持文生和首帧图生，Gen-4 Turbo 需首帧。" },
+    luma: { label: "Luma · Dream Machine", url: "https://api.lumalabs.ai/dream-machine/v1", models: ["ray-2", "ray-flash-2"], times: [5, 9], path: "/generations", frames: 2, links: true, note: "可传首尾帧，参考图只接受公开 HTTPS 图片链接。" },
+    grok: { label: "Grok · /v1/videos/generations", url: "https://api.grok.com/v1", models: ["grok-imagine-video", "grok-imagine-video-1.5", "grok-imagine-video-1.5-lite"], times: [5, 10, 15], path: "/videos/generations", frames: 1, note: "Grok Imagine 或同协议网关，可用单张首帧。" },
+    gemini: { label: "Google Gemini · Omni", url: "https://generativelanguage.googleapis.com/v1beta", models: ["gemini-omni-1.2-flash"], times: [3, 5, 8, 10, 15], path: "/interactions", note: "使用 Interactions 后台任务，支持文生视频。Veo 可选 OpenRouter。" },
+    fal: { label: "fal.ai · Queue", url: "https://queue.fal.run", models: ["fal-ai/vidu/q3/text-to-video", "fal-ai/kling-video/v2.6/pro/text-to-video"], times: [5, 10, 15], path: "", note: "填完整模型路径。适用于 prompt、duration、aspect_ratio 文生视频模型。" },
+    replicate: { label: "Replicate", url: "https://api.replicate.com/v1", models: ["bytedance/seedance-1-pro", "bytedance/seedance-1-pro-fast"], times: [5, 10], path: "", frames: 1, note: "填写 owner/model，使用官方 predictions 接口，按 Seedance 输入字段提交。" },
+    wavespeed: { label: "WaveSpeedAI", url: "https://api.wavespeed.ai/api/v3", models: ["bytedance/seedance-v1-pro-t2v-720p", "bytedance/seedance-v1-pro-t2v-1080p"], times: [5, 10], path: "", note: "填完整模型路径。适用于 prompt、duration、aspect_ratio 文生视频模型。" }
+  };
+
+  // rp:video-platforms
+  var catalog2 = videoCatalog;
+  var names = Object.keys(catalog2);
+  var supported = (id) => typeof id === "string" && Object.hasOwn(catalog2, id);
+  var cookie = (id) => "__h3_video_" + id;
+  var route = (settings) => "video:" + JSON.stringify(settings);
+  var matches = (base2) => typeof base2 === "string" && base2.startsWith("video:");
+  var settingsOf = (base2) => JSON.parse(base2.slice(6));
+  var identity = (p) => [p.provider, p.baseUrl, p.model, p.region || ""];
+  var account = (base2) => JSON.stringify(identity(settingsOf(base2)));
+  var isPreset = (name) => names.some((id) => name.startsWith("mp_" + id + "_") && /_(landscape|portrait|auto)$/.test(name));
+  var str = (raw) => typeof raw === "string" ? raw.trim() : "";
+  var utf8 = (text) => new TextEncoder().encode(text);
+  var hex = (data) => Array.from(new Uint8Array(data), (x) => x.toString(16).padStart(2, "0")).join("");
+  async function hash(text) {
+    return hex(await crypto.subtle.digest("SHA-256", utf8(text)));
+  }
+  function invalid2(message) {
+    throw new H3ApiError(400, "invalid_job", message);
+  }
+  function upstream(message) {
+    throw new H3ApiError(502, "video_response", message);
+  }
+  function safe(raw) {
+    let url;
+    try {
+      url = assertSafeExternalImageUrl(raw);
+    } catch {
+      return invalid2("请使用公网 HTTPS 地址，不能包含账号、密码、端口或 IP 地址。");
+    }
+    const host = url.hostname.replace(/\.$/, "");
+    if (!host.split(".").every((part) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(part)) || /\.(?:internal|local|lan|home\.arpa|onion|localhost)$/i.test(host) || /^\d+(\.\d+){3}$/.test(host))
+      invalid2("视频服务不接受内网或 IP 地址。");
+    return url;
+  }
+  function endpoint(id, raw, origin2) {
+    const spec = catalog2[id];
+    const value = raw || spec.url;
+    if (value.length > 420 || /[?#\\]/.test(value)) invalid2("请填写不含参数和片段的接口根地址。");
+    const url = safe(value);
+    if (url.hostname.replace(/\.$/, "") === new URL(origin2).hostname.replace(/\.$/, "")) invalid2("不能把当前站点作为视频接口。");
+    let path = url.pathname.replace(/\/+$/, "");
+    for (const suffix of [spec.path, ...id === "runway" ? ["/image_to_video"] : [], ...id === "vidu" ? ["/img2video"] : []]) {
+      if (suffix && path.endsWith(suffix)) {
+        path = path.slice(0, -suffix.length);
+        break;
+      }
+    }
+    if (!path) path = spec.url ? new URL(spec.url).pathname.replace(/\/+$/, "") : "/v1";
+    if (spec.fixed && url.origin + path !== spec.url) invalid2("腾讯云签名只用于官方地址。");
+    return url.origin + path;
+  }
+  function profile(body, prior, origin2, list = false) {
+    const id = body.provider;
+    if (!supported(id)) invalid2("未知视频服务商。");
+    const spec = catalog2[id];
+    const baseUrl = endpoint(id, str(body.baseUrl), origin2);
+    const model = str(body.model);
+    if (!list && (!/^[a-z0-9_][a-z0-9._:/@+-]{0,159}$/i.test(model) || model.split("/").some((x) => !x || x === "." || x === ".."))) invalid2("请填写有效的模型 ID，不能填写完整网址。");
+    if (!list && id === "replicate" && model.split("/").length !== 2) invalid2("Replicate 模型请填 owner/model。");
+    if (!list && id === "fal" && !model.includes("/")) invalid2("fal.ai 模型请填完整路径。");
+    const apiKey = str(body.apiKey) || (prior?.settings.provider === id && prior.settings.baseUrl === baseUrl ? prior.apiKey : "");
+    if (!/^[\x21-\x7e]{1,1024}$/.test(apiKey)) invalid2("请填写该地址的 API Key，切换地址后需重新输入。");
+    if (id === "tencent" && !/^[a-zA-Z0-9_-]+:[^:\s]+$/.test(apiKey)) invalid2("腾讯云请填写 SecretId:SecretKey。");
+    const times = spec.fixed ? [] : [...new Set((Array.isArray(body.times) ? body.times : spec.times).map(Number))].sort((a, b) => a - b);
+    if (!spec.fixed && !times.length || times.length > 120 || times.some((n) => !Number.isInteger(n) || n < 1 || n > 300))
+      invalid2("请填写有效秒数，多个时长用逗号分隔。");
+    let frames = spec.frames || 0;
+    if (id === "openrouter" && Number.isInteger(body.frames)) frames = Math.max(0, Math.min(frames, body.frames));
+    if (id === "dashscope" && !model.includes("i2v")) frames = 0;
+    const ratios = (spec.fixed ? ["auto"] : ["16:9", "9:16"]).filter((r) => !Array.isArray(body.ratios) || body.ratios.includes(r));
+    if (!ratios.length) invalid2("该模型不提供横屏或竖屏生成，请换一个视频模型。");
+    const settings = { provider: id, baseUrl, model, times, frames, ratios };
+    if (spec.fixed && model !== spec.models[0]) invalid2("混元接口使用固定的任务类型。");
+    if (id === "tencent") {
+      settings.region = str(body.region) || "ap-guangzhou";
+      if (!/^[a-z]{2}-[a-z0-9-]{2,28}$/.test(settings.region)) invalid2("腾讯云地域格式无效。");
+    }
+    return { settings, apiKey };
+  }
+  function restore(id, value, origin2) {
+    if (!value || !supported(id)) return;
+    try {
+      const { settings, apiKey } = JSON.parse(value);
+      if (settings?.provider === id) return profile({ ...settings, apiKey }, void 0, origin2);
+    } catch {
+    }
+  }
+  function presets2(base2) {
+    const p = settingsOf(base2);
+    const spec = catalog2[p.provider];
+    const presets3 = p.ratios.map((ratio) => {
+      const vertical = ratio === "9:16";
+      const variant = ratio === "auto" ? "auto" : vertical ? "portrait" : "landscape";
+      return {
+        name: "mp_" + p.provider + "_" + p.model + "_" + variant,
+        label: p.model + (ratio === "auto" ? " · 平台默认" : vertical ? " · 竖屏 9:16" : " · 横屏 16:9"),
+        family: "direct",
+        inputKind: "text",
+        available: true,
+        maxImages: p.frames,
+        maxRefAudios: 0,
+        maxRefVideos: 0,
+        durations: p.times,
+        defaultSeconds: p.times[0] || 0,
+        fixedDuration: spec.fixed === true,
+        description: spec.label + " · " + (p.frames ? p.frames > 1 ? "可选首尾帧" : "可选一张首帧" : "仅文字输入") + (spec.links ? "，仅限公开图片链接" : "") + "。生成按平台计费。"
+      };
+    });
+    return { presets: presets3, source: "platform" };
+  }
+  async function imageRef(base2, file2, name) {
+    const p = settingsOf(base2);
+    if (!p.frames || catalog2[p.provider].links) invalid2("该规格不支持本地图片，请换用支持上传的模型。");
+    if (!/^image\/(png|jpeg|webp)$/i.test(file2.type) || !file2.size || file2.size > 4 * 1024 * 1024)
+      invalid2("请提供不超过 4 MB 的 JPG、PNG 或 WebP 参考图。");
+    const bytes = new Uint8Array(await file2.arrayBuffer());
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 16384) binary += String.fromCharCode(...bytes.subarray(i, i + 16384));
+    return { ref: "data:" + file2.type + ";base64," + btoa(binary), name, size: file2.size, seconds: null };
+  }
+  function mediaRefs(p, payload) {
+    const images = payload.images || [];
+    if (payload.ref_audios?.length || payload.ref_videos?.length || payload.video || images.length > p.frames)
+      invalid2("素材类型或数量不符合当前模型规格，请重新选择。");
+    for (const ref of images) {
+      if (ref.startsWith("data:")) {
+        if (catalog2[p.provider].links || ref.length > 56e5 || !/^data:image\/(?:png|webp|jpeg);base64,[a-zA-Z0-9+/]+=*$/.test(ref)) invalid2("此图片无效或该模型需要公开 HTTPS 图片链接。");
+      } else safe(ref);
+    }
+    return images;
+  }
+  var apiHeaders = (id, key) => {
+    if (id === "pixverse") return { "API-KEY": key, "Ai-trace-id": crypto.randomUUID() };
+    if (id === "gemini") return { "x-goog-api-key": key };
+    const scheme = id === "fal" ? "Key" : id === "vidu" ? "Token" : "Bearer";
+    const headers = { Authorization: scheme + " " + key };
+    if (id === "runway") headers["X-Runway-Version"] = "2024-11-06";
+    return headers;
+  };
+  async function tencentHeaders(p, key, action2, body) {
+    const [secretId, secret] = key.split(":");
+    const ts = Math.floor(Date.now() / 1e3), date = new Date(ts * 1e3).toISOString().slice(0, 10);
+    const host = new URL(p.baseUrl).hostname;
+    const type = "application/json; charset=utf-8";
+    const signed = "content-type;host;x-tc-action";
+    const canonical = "POST\n/\n\ncontent-type:" + type + "\nhost:" + host + "\nx-tc-action:" + action2.toLowerCase() + "\n\n" + signed + "\n" + await hash(body);
+    const scope2 = date + "/vclm/tc3_request";
+    const hmac = async (raw, msg) => {
+      const k = await crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+      return crypto.subtle.sign("HMAC", k, utf8(msg));
+    };
+    const signing = await hmac(await hmac(await hmac(utf8("TC3" + secret), date), "vclm"), "tc3_request");
+    const sig = hex(await hmac(signing, "TC3-HMAC-SHA256\n" + ts + "\n" + scope2 + "\n" + await hash(canonical)));
+    return {
+      "Content-Type": type,
+      "X-TC-Action": action2,
+      "X-TC-Version": "2024-05-23",
+      "X-TC-Region": p.region,
+      "X-TC-Timestamp": String(ts),
+      Authorization: "TC3-HMAC-SHA256 Credential=" + secretId + "/" + scope2 + ", SignedHeaders=" + signed + ", Signature=" + sig
+    };
+  }
+  async function request(p, key, path, data, extra = {}, tcAction = "") {
+    const target = new URL(p.baseUrl + path);
+    if (target.origin !== new URL(p.baseUrl).origin) invalid2("接口地址不匹配。");
+    const body = data instanceof FormData ? data : data ? JSON.stringify(data) : void 0;
+    const headers = tcAction ? await tencentHeaders(p, key, tcAction, String(body)) : { ...apiHeaders(p.provider, key), ...typeof body === "string" ? { "Content-Type": "application/json" } : {}, ...extra };
+    const res = await fetch(target.href, {
+      headers,
+      method: data ? "POST" : "GET",
+      body,
+      redirect: "manual",
+      signal: AbortSignal.timeout(p.provider === "gemini" ? 12e4 : 45e3)
+    });
+    if (!res.ok || !res.body) {
+      await res.body?.cancel();
+      if (res.status >= 400 && res.status < 500 && ![408, 409].includes(res.status)) {
+        const why = [401, 403].includes(res.status) ? "密钥或权限不正确" : res.status === 429 ? "请求过多或并发已满" : res.status === 404 ? "请核对接口地址和模型路径" : res.status === 402 ? "额度不足" : "请检查模型、参数及素材";
+        throw new H3ApiError(400, "provider_rejected", "视频平台拒绝请求（HTTP " + res.status + "），" + why + "。");
+      }
+      upstream("视频服务响应异常（HTTP " + res.status + "），请核对地址和官网记录。");
+    }
+    const max = p.provider === "gemini" ? 26 * 1024 * 1024 : 4 * 1024 * 1024;
+    const blob = await collectBlob(readChunks(res.body), max, () => new H3ApiError(502, "video_response", "平台响应过大"));
+    let obj2;
+    try {
+      const text = await blob.text();
+      obj2 = JSON.parse(text.replace(/("(?:video_id|task_id|id|job_id|JobId)"\s*:\s*)(\d{16,})(?=\s*[,}])/g, '$1"$2"'));
+    } catch {
+      return upstream("视频接口未返回有效 JSON，请核对所选协议及地址。");
+    }
+    if (!obj2 || typeof obj2 !== "object") upstream("视频平台响应为空。");
+    const problem = obj2.Response?.Error || obj2.error;
+    if (Number(obj2.ErrCode) || Number(obj2.base_resp?.status_code) || problem && !obj2.id && !obj2.status || obj2.code && ![0, "0", 200, "200", "Success", "success"].includes(obj2.code) && !obj2.output?.task_id && !obj2.task_id && !obj2.data?.id && !obj2.status) {
+      const code = String(problem?.Code || problem?.code || obj2.ErrCode || obj2.code || obj2.base_resp?.status_code || "");
+      const tag = /^[\w.-]{1,42}$/.test(code) && !key.includes(code) ? "（" + code + "）" : "";
+      throw new H3ApiError(400, "provider_rejected", "平台返回错误" + tag + "，请核对模型权限、额度和输入参数。");
+    }
+    return obj2;
+  }
+  async function models2({ settings: p, apiKey }) {
+    const path = catalog2[p.provider].list;
+    if (!path) invalid2("该平台未开放统一模型目录，请手填模型 ID。");
+    const result = await request(p, apiKey, path);
+    const rows = Array.isArray(result.data) ? result.data : result.models;
+    if (!Array.isArray(rows)) invalid2("模型目录格式不匹配，可手填模型 ID。");
+    const items = rows.slice(0, 1500).flatMap((row) => {
+      const id = str(row?.id || row);
+      if (!id || id.includes(apiKey) || id.length > 160 || !/^[\w./:@+-]+$/.test(id)) return [];
+      if (p.provider !== "openrouter") return [{ id }];
+      const times = row.supported_durations?.filter?.((n) => Number.isInteger(n) && n > 0 && n <= 300);
+      const ratios = row.supported_aspect_ratios?.filter?.((r) => ["16:9", "9:16"].includes(r));
+      if (!times?.length || ratios && !ratios.length || Array.isArray(row.supported_tasks) && !row.supported_tasks.includes("generate")) return [];
+      return [{ id, times, ratios, frames: row.supported_frame_images?.includes("first_frame") ? row.supported_frame_images.includes("last_frame") ? 2 : 1 : 0 }];
+    });
+    if (!items.length) invalid2("未找到适用模型，可手填 ID 和时长。");
+    return { items };
+  }
+  function submission2(p, payload, requestId) {
+    const { provider: id, model } = p;
+    const spec = catalog2[id];
+    const preset = presets2(route(p)).presets.find((x) => x.name === payload.preset);
+    if (!preset || !payload.prompt?.trim()) invalid2("视频配置已改变，请刷新后重选模型并填写提示词。");
+    const prompt = payload.prompt.trim();
+    const duration = payload.seconds ?? preset.defaultSeconds;
+    if (!spec.fixed && !p.times.includes(duration)) invalid2("该时长不在当前模型的设置中。");
+    const images = mediaRefs(p, payload);
+    const [first, last] = images;
+    const portrait = preset.name.endsWith("_portrait");
+    const ratio = portrait ? "9:16" : "16:9";
+    const size = portrait ? "720x1280" : "1280x720";
+    const frames = images.map((url, i) => ({ type: "image_url", image_url: { url }, role: i ? "last_frame" : "first_frame" }));
+    const content = [{ type: "text", text: prompt }, ...frames];
+    const path = spec.path;
+    const common = { prompt, duration, aspect_ratio: ratio };
+    const idem = { "Idempotency-Key": requestId };
+    switch (id) {
+      case "videos": {
+        const form = new FormData();
+        for (const [field2, value] of Object.entries({ model, prompt, seconds: String(duration), size })) form.append(field2, value);
+        if (first) {
+          const m = /^data:image\/(png|jpeg|webp);base64,(.+)$/.exec(first);
+          if (!m) invalid2("该接口需要上传首帧文件。");
+          const bytes = Uint8Array.from(atob(m[2]), (ch) => ch.charCodeAt(0));
+          form.append("input_reference", new Blob([bytes], { type: "image/" + m[1] }), "frame." + m[1]);
+        }
+        return { path, body: form, headers: idem };
+      }
+      case "videosjson":
+        return { path, body: { model, prompt, seconds: String(duration), size }, headers: idem };
+      case "newapi":
+        return { path, body: { model, prompt, duration, image: first, width: portrait ? 720 : 1280, height: portrait ? 1280 : 720 }, headers: idem };
+      case "openrouter":
+        return { path, body: { model, ...common, frame_images: first ? frames.map(({ role, ...f }) => ({ ...f, frame_type: role })) : void 0 }, headers: idem };
+      case "ark":
+        return { path, body: { model, content, ratio, duration } };
+      case "minimax":
+        return { path, body: { model, content, ratio: first ? "adaptive" : ratio, duration, resolution: "768P" } };
+      case "dashscope": {
+        const modern = /wan2\.7|wan-?3|kling/i.test(model);
+        if (model.includes("i2v") && !first) invalid2("当前百炼图生视频模型需要一张首帧图。");
+        const input = first && modern ? { prompt, media: [{ type: "first_frame", url: first }] } : { prompt, img_url: first };
+        const parameters = model.includes("kling") ? { duration, ratio, resolution: "720p" } : modern ? { duration, ratio: first ? void 0 : ratio, resolution: "720P" } : first ? { duration, resolution: "720P" } : { duration, size: size.replace("x", "*") };
+        return { path, body: { model, input, parameters }, headers: { "X-DashScope-Async": "enable" } };
+      }
+      case "siliconflow":
+        return { path, body: { model, prompt, ratio, duration, resolution: "768p" } };
+      case "vidu":
+        return { path: first ? "/img2video" : path, body: { model, prompt, duration, ...first ? { images } : { aspect_ratio: ratio } } };
+      case "pixverse":
+        return { path, body: { model, ...common, quality: "720p" } };
+      case "tencent":
+        if (Array.from(prompt).length > 200) invalid2("混元生视频的提示词最多 200 字。");
+        return { path, body: { Prompt: prompt, Resolution: "720p" }, action: "SubmitHunyuanToVideoJob" };
+      case "runway":
+        if (model === "gen4_turbo" && !first) invalid2("Gen-4 Turbo 需要一张首帧图。");
+        return { path: first ? "/image_to_video" : path, body: { model, promptText: prompt, promptImage: first, duration, ratio: size.replace("x", ":") } };
+      case "luma":
+        return { path, body: {
+          model,
+          prompt,
+          aspect_ratio: ratio,
+          resolution: "720p",
+          duration: duration + "s",
+          keyframes: first ? { frame0: { type: "image", url: first }, frame1: last ? { type: "image", url: last } : void 0 } : void 0
+        } };
+      case "grok":
+        return { path, body: { model, ...common, image: first ? { url: first } : void 0 } };
+      case "gemini":
+        return { path, body: { model, input: prompt, background: true, response_format: { type: "video", duration: duration + "s", aspect_ratio: ratio } } };
+      case "fal":
+        return { path: "/" + model, body: { ...common, duration: model.includes("kling-video") ? String(duration) : duration } };
+      case "replicate":
+        return { path: "/models/" + model + "/predictions", body: { input: { ...common, image: first } } };
+      case "wavespeed":
+        return { path: "/" + model, body: common };
+      default:
+        return invalid2("请选择支持的视频接口协议。");
+    }
+  }
+  function queryInput(p, task) {
+    const ref = encodeURIComponent(task);
+    switch (p.provider) {
+      case "openrouter":
+      case "videos":
+      case "videosjson":
+      case "grok":
+        return { path: "/videos/" + ref };
+      case "newapi":
+        return { path: "/video/generations/" + ref };
+      case "ark":
+        return { path: "/contents/generations/tasks/" + ref };
+      case "minimax":
+        return { path: "/query/video_generation/" + ref };
+      case "dashscope":
+      case "runway":
+        return { path: "/tasks/" + ref };
+      case "siliconflow":
+        return { path: "/video/status", body: { requestId: task } };
+      case "vidu":
+        return { path: "/tasks/" + ref + "/creations" };
+      case "pixverse":
+        return { path: "/video/result/" + ref };
+      case "tencent":
+        return { path: "/", body: { JobId: task }, action: "DescribeHunyuanToVideoJob" };
+      case "luma":
+        return { path: "/generations/" + ref };
+      case "gemini":
+        return { path: "/interactions/" + ref };
+      case "fal":
+        return { path: "/" + p.model.split("/").slice(0, 2).join("/") + "/requests/" + ref };
+      case "replicate":
+        return { path: "/predictions/" + ref };
+      case "wavespeed":
+        return { path: "/predictions/" + ref + "/result" };
+      default:
+        return invalid2("未知查单协议。");
+    }
+  }
+  function taskID(d) {
+    const id = d.output?.task_id ?? d.task_id ?? d.taskId ?? d.Resp?.video_id ?? d.Response?.JobId ?? d.data?.id ?? d.data?.task_id ?? d.data?.taskId ?? d.id ?? d.request_id ?? d.requestId ?? d.video_id;
+    if (typeof id !== "string" && !Number.isSafeInteger(id) || !/^[A-Za-z0-9_-]{1,512}$/.test(String(id)))
+      upstream("平台未返回可识别的任务号，请检查官网记录。");
+    return String(id);
+  }
+  function statusText(id, d) {
+    const raw = d.task?.status ?? d.output?.task_status ?? d.data?.status ?? d.status ?? d.state ?? d.task_status ?? d.Response?.Status ?? d.Resp?.status;
+    const value = String(raw ?? "").toLowerCase();
+    if (id === "pixverse") return value === "1" ? "done" : ["7", "8"].includes(value) ? "failed" : "running";
+    if (["success", "succeed", "succeeded", "completed", "done", "ready", "complete", "finished"].includes(value)) return "done";
+    if (["failed", "failure", "fail", "error", "rejected", "expired", "blocked", "unknown", "incomplete", "moderated"].includes(value) || d.error) return "failed";
+    if (["cancelled", "canceled"].includes(value)) return "cancelled";
+    if (["pending", "submitted", "in_queue", "queued", "created", "waiting", "wait", "queueing"].includes(value)) return "pending";
+    return "running";
+  }
+  function resultUrl(d) {
+    const output = Array.isArray(d.output) ? d.output[0] : d.output;
+    const item = d.data?.outputs?.[0] ?? d.outputs?.[0] ?? d.output?.results?.[0] ?? d.results?.[0] ?? d.data?.[0];
+    return [
+      d.unsigned_urls?.[0],
+      d.task?.content?.url,
+      d.content?.video_url,
+      d.video?.url,
+      d.video_url,
+      d.videoUrl,
+      d.output?.video_url,
+      d.data?.video_url,
+      d.data?.url,
+      d.data?.output?.url,
+      d.data?.output,
+      d.url,
+      d.result?.url,
+      d.result?.video_url,
+      d.videos?.[0]?.url,
+      d.assets?.video,
+      d.creations?.[0]?.url,
+      d.Resp?.url,
+      d.Response?.ResultVideoUrl,
+      item?.url,
+      item?.video_url,
+      item,
+      output?.url,
+      output,
+      d.video,
+      d.result
+    ].find((v) => typeof v === "string" && /^https:\/\//i.test(v)) || "";
+  }
+  function job(id, status, input, error = "") {
+    return {
+      id,
+      status,
+      error,
+      progress: "",
+      preset: input?.preset || "",
+      prompt: input?.prompt || "",
+      workflow_id: "",
+      width: null,
+      height: null,
+      seconds: input?.seconds ?? null,
+      sampler_steps: null,
+      interpolate: null,
+      has_video: status === "done",
+      has_poster: false,
+      created_at: input ? (/* @__PURE__ */ new Date()).toISOString() : "",
+      started_at: "",
+      finished_at: "",
+      client_request_id: ""
+    };
+  }
+  var volatileTasks = /* @__PURE__ */ new Map();
+  async function scope(p, key) {
+    return (await hash(JSON.stringify([...identity(p), key]))).slice(0, 12);
+  }
+  async function localId(p, key, task, bucket, studio2 = false) {
+    const prefix2 = await scope(p, key);
+    if (studio2 || task.length <= 48) return "mp_" + prefix2 + "_" + task;
+    const alias = "ml_" + prefix2 + "_" + (await hash(task)).slice(0, 40);
+    if (bucket) await bucket.put("rp-video/tasks/" + alias, task);
+    if (volatileTasks.size >= 512) volatileTasks.delete(volatileTasks.keys().next().value);
+    volatileTasks.set(alias, task);
+    return alias;
+  }
+  async function original(p, key, id, bucket) {
+    const prefix2 = await scope(p, key);
+    if (id.startsWith("mp_" + prefix2 + "_")) return id.slice(16);
+    if (id.startsWith("ml_" + prefix2 + "_")) {
+      const row = bucket && await bucket.get("rp-video/tasks/" + id);
+      const task = row ? await new Response(row.body).text() : volatileTasks.get(id);
+      if (task) return task;
+      upstream("长任务号映射已失效，请在服务商后台查看。绑定 R2 可保留映射。");
+    }
+    throw new H3ApiError(409, "h3_account_mismatch", "请切回该任务原来的平台、地址、模型和密钥。");
+  }
+  async function query2(base2, key, id, bucket) {
+    const p = settingsOf(base2), task = await original(p, key, id, bucket);
+    const q = queryInput(p, task);
+    let data;
+    if (p.provider === "fal") {
+      data = await request(p, key, q.path + "/status");
+      if (data.status === "COMPLETED" && !data.error) data = { ...await request(p, key, q.path), status: "completed" };
+    } else data = await request(p, key, q.path, q.body, {}, q.action);
+    const reported = data.task?.id ?? data.output?.task_id ?? data.task_id ?? data.Response?.JobId ?? data.Resp?.video_id ?? data.id;
+    if (reported != null && String(reported) !== task) upstream("平台返回的任务编号不匹配。");
+    const link = resultUrl(data);
+    const video = p.provider === "gemini" && Array.isArray(data.steps) ? data.steps.filter((s) => s.type === "model_output").flatMap((s) => s.content || []).find((c) => c.type === "video") : null;
+    const state = statusText(p.provider, data);
+    const status = state === "running" && (link || video?.data) && !data.status && !data.state ? "done" : state;
+    const content = ["videos", "videosjson", "openrouter"].includes(p.provider);
+    const mediaPath = "/videos/" + encodeURIComponent(task) + "/content";
+    if (status === "done" && !link && !video?.data && !content) upstream("任务完成但未找到视频地址，请检查模型的输出格式。");
+    return {
+      p,
+      record: job(id, status, void 0, status === "failed" ? "视频平台处理失败，请到平台核对任务 " + task : ""),
+      url: link || p.baseUrl + mediaPath,
+      inline: video?.data,
+      protectedPath: content ? p.baseUrl + mediaPath : ""
+    };
+  }
+  async function getJob2(base2, key, id, bucket) {
+    return (await query2(base2, key, id, bucket)).record;
+  }
+  var recent2 = /* @__PURE__ */ new Map();
+  async function read(name, bucket) {
+    if (!bucket) return recent2.get(name);
+    const row = await bucket.get(name);
+    return row ? await new Response(row.body).json() : void 0;
+  }
+  async function receiptKey2(p, key, requestId) {
+    return "rp-video/requests/" + await hash(await scope(p, key) + "\0" + requestId);
+  }
+  async function lookup2(base2, key, requestId, bucket) {
+    const old = await read(await receiptKey2(settingsOf(base2), key, requestId), bucket);
+    return { supported: Boolean(bucket || old), job: old?.id ? await getJob2(base2, key, old.id, bucket) : null };
+  }
+  async function create2(base2, key, input, requestId, bucket, studio2 = false) {
+    const p = settingsOf(base2);
+    const args = submission2(p, input, requestId);
+    const name = await receiptKey2(p, key, requestId);
+    const receipt = { fingerprint: await hash(JSON.stringify(input)) };
+    const lock2 = bucket ? await bucket.put(name, JSON.stringify(receipt), { onlyIf: { etagDoesNotMatch: "*" } }) : !recent2.has(name);
+    if (!lock2) {
+      const old = await read(name, bucket);
+      if (old && old.fingerprint !== receipt.fingerprint) invalid2("相同提交标识的参数不同，请重新创建任务。");
+      if (!old?.id) throw new H3ApiError(409, "video_uncertain", "这条请求可能已经受理，请先核对官网记录。");
+      const record = await getJob2(base2, key, old.id, bucket);
+      return { job: { ...record, prompt: input.prompt, preset: input.preset, seconds: input.seconds }, replayed: true };
+    }
+    if (!bucket) {
+      if (recent2.size >= 256) recent2.delete(recent2.keys().next().value);
+      recent2.set(name, receipt);
+    }
+    let id;
+    try {
+      const data = await request(p, key, args.path, args.body, args.headers, args.action);
+      id = await localId(p, key, taskID(data), bucket, studio2);
+    } catch (e) {
+      if (e instanceof H3ApiError && e.code === "provider_rejected") {
+        if (bucket) await bucket.delete(name);
+        else recent2.delete(name);
+        throw e;
+      }
+      throw new H3ApiError(502, "video_uncertain", "暂时无法确认视频平台是否已接单，请先核对官网记录，避免重复扣费。");
+    }
+    receipt.id = id;
+    if (bucket) await bucket.put(name, JSON.stringify(receipt)).catch(() => void 0);
+    return { job: job(id, "pending", { ...input, seconds: input.seconds ?? p.times[0] }), replayed: false };
+  }
+  async function media2(base2, key, id, kind, range, method = "GET", ifRange, bucket) {
+    if (kind !== "video") throw new H3ApiError(404, "no_poster", "该平台未提供封面。");
+    const result = await query2(base2, key, id, bucket);
+    if (!result.record.has_video) throw new H3ApiError(409, "not_ready", "视频尚未完成。");
+    if (typeof result.inline === "string") {
+      const native = Uint8Array.fromBase64;
+      const bytes = native ? native(result.inline) : Uint8Array.from(atob(result.inline), (ch) => ch.charCodeAt(0));
+      const headers = { "Content-Type": "video/mp4", "Content-Length": String(bytes.byteLength) };
+      return new Response(method === "HEAD" ? null : bytes, { headers });
+    }
+    let target = safe(result.url);
+    for (let i = 0; i < 5; i++) {
+      const privateContent = i === 0 && target.origin + target.pathname === result.protectedPath;
+      const headers = new Headers(privateContent ? apiHeaders(result.p.provider, key) : {});
+      if (range) headers.set("Range", range);
+      if (range && ifRange) headers.set("If-Range", ifRange);
+      const options = { headers, redirect: "manual", signal: AbortSignal.timeout(12e4) };
+      let res = await fetch(target.href, { ...options, method });
+      if (method === "HEAD" && [403, 404, 405, 501].includes(res.status)) {
+        await res.body?.cancel();
+        res = await fetch(target.href, options);
+      }
+      if (res.status === 416 || res.ok && isMediaType("video", res.headers.get("Content-Type"))) return res;
+      await res.body?.cancel();
+      const next = res.headers.get("Location");
+      if (!next || ![301, 302, 303, 307, 308].includes(res.status)) break;
+      target = safe(new URL(next, target).href);
+    }
+    return upstream("无法下载视频，请在平台核对视频有效期或访问权限。");
   }
 
   // rp:video-client
   function fetchH3Presets2(...args) {
+    if (matches(args[0])) return Promise.resolve(presets2(args[0]));
     return args[0] === base ? presets(args[1], Boolean(args[2] || args[3])) : fetchH3Presets(...args);
   }
   function uploadH3Asset2(...args) {
     const [base2, key, asset] = args;
+    if (matches(base2)) return imageRef(base2, asset.file, asset.filename);
     return base2 === base ? upload(key, asset.filename, () => asset.file.size, asset.file) : uploadH3Asset(...args);
   }
   function createH3Job2(...args) {
+    if (matches(args[0])) return create2(args[0], args[1], args[2], args[3], void 0, true);
     return args[0] === base ? create(args[1], args[2], args[3]) : createH3Job(...args);
   }
   function getH3Job2(...args) {
+    if (matches(args[0])) return getJob2(args[0], args[1], String(args[2]));
     return args[0] === base ? getJob(args[1], args[2]) : getH3Job(...args);
   }
   async function cancelH3Job2(...args) {
+    if (matches(args[0])) throw new H3ApiError(409, "video_cancel", "请到视频平台核对在途任务。");
     return args[0] === base ? unsupportedCancel() : cancelH3Job(...args);
   }
   function fetchH3Media2(...args) {
     const [base2, key, id, kind, , range, method, ifRange] = args;
+    if (matches(base2)) return media2(base2, key, String(id), kind, range, method, ifRange);
     return base2 === base ? media(key, id, kind, range, method, ifRange) : fetchH3Media(...args);
   }
 
@@ -3931,9 +4586,9 @@ var RPFilmStudio = (() => {
     try {
       const native = Uint8Array.fromBase64;
       const out = typeof native === "function" ? native(value) : (() => {
-        const str = atob(value);
-        const buf = new Uint8Array(str.length);
-        for (let i = 0; i < str.length; i++) buf[i] = str.charCodeAt(i);
+        const str2 = atob(value);
+        const buf = new Uint8Array(str2.length);
+        for (let i = 0; i < str2.length; i++) buf[i] = str2.charCodeAt(i);
         return buf;
       })();
       if (out.length > max) fail("文件超过限制", 413);
@@ -3988,7 +4643,7 @@ var RPFilmStudio = (() => {
       return fail("上游未返回 JSON，请确认 API 根地址", 502);
     }
   }
-  async function models2(p) {
+  async function models3(p) {
     const data = await jsonFrom(await call(p, "/models"), 2 * MiB);
     const list = Array.isArray(data) ? data : obj(data).data ?? obj(data).models;
     if (!Array.isArray(list)) fail("目录格式不兼容，可手填模型 ID", 502);
@@ -4182,9 +4837,9 @@ var RPFilmStudio = (() => {
     }
     await putStreamToR2Multipart(bucket, key, response.body, contentType, maxBytes);
   }
-  async function servePrivateMedia(request, bucket, key, kind, download, h3JobId) {
-    const range = request.method === "GET" ? request.headers.get("Range") : null;
-    const ifRange = request.headers.get("If-Range");
+  async function servePrivateMedia(request2, bucket, key, kind, download, h3JobId) {
+    const range = request2.method === "GET" ? request2.headers.get("Range") : null;
+    const ifRange = request2.headers.get("If-Range");
     for (let attempt = 0; attempt < 2; attempt++) {
       const head = await bucket.head(key);
       if (!head) return null;
@@ -4214,7 +4869,7 @@ var RPFilmStudio = (() => {
       if (parsed) {
         headers.set("Content-Range", "bytes " + parsed.start + "-" + parsed.end + "/" + totalSize);
       }
-      if (request.method === "HEAD") return new Response(null, { headers });
+      if (request2.method === "HEAD") return new Response(null, { headers });
       const object = await bucket.get(key, {
         onlyIf: { etagMatches: head.etag },
         range: parsed ? { offset: parsed.start, length: parsed.length } : void 0
@@ -4345,12 +5000,12 @@ var RPFilmStudio = (() => {
     const n = Number(body.seconds), length = Number(body.length);
     if (![15, 30].includes(n) || !Number.isInteger(length) || length < n || length > 300 || length % n)
       fail("时长须为单段时长的整数倍，最长 300 秒");
-    const presets2 = await fetchH3Presets2(base2, card, true, true);
-    const preset = presets2.presets.find((x) => x.name === body.preset && x.available && x.inputKind === "text");
+    const presets3 = await fetchH3Presets2(base2, card, true, true);
+    const preset = presets3.presets.find((x) => x.name === body.preset && x.available && x.inputKind === "text");
     if (!preset || !(preset.durations.length ? preset.durations : [preset.defaultSeconds]).includes(n))
       fail("实时 H3 预设不支持计划时长，请刷新后重选");
     const portrait = (x) => x.width && x.height ? x.width < x.height : x.name.includes("portrait");
-    const secondary = body.shortPreset ? presets2.presets.find((x) => x.name === body.shortPreset && x.available && x.inputKind === "text") : void 0;
+    const secondary = body.shortPreset ? presets3.presets.find((x) => x.name === body.shortPreset && x.available && x.inputKind === "text") : void 0;
     if (body.shortPreset && (!secondary || length !== 300 || n !== 30 || portrait(secondary) !== portrait(preset) || !(secondary.durations.length ? secondary.durations : [secondary.defaultSeconds]).includes(15)))
       fail("混合节奏需要同方向的 30 秒、15 秒预设，且总时长为 5 分钟");
     const durations = secondary ? [30, 30, 30, 30, 15, 15, 15, 15, 15, 15, 15, 15, 30, 30] : Array(length / n).fill(n);
@@ -4485,11 +5140,11 @@ var RPFilmStudio = (() => {
     r.spec = JSON.stringify(p);
     return key;
   }
-  function settle(p, status, job) {
+  function settle(p, status, job2) {
     if (!p.pending) return;
     const entry = p.log[p.log.length - 1];
     entry.status = status;
-    if (job !== void 0) entry.job = job;
+    if (job2 !== void 0) entry.job = job2;
     delete p.pending;
   }
   function resetMaster(p, i) {
@@ -4549,7 +5204,7 @@ var RPFilmStudio = (() => {
       await save(c, r, p, active, wait, false, !active);
       return json({ phase, id: r.id });
     }
-    async function media2(task, files, index, optional = false) {
+    async function media3(task, files, index, optional = false) {
       hold(p, task, task === "frame" ? "正在提取第 " + (index + 1) + " 段的接拍帧" : "正在合成 MP4");
       await save(c, r, p, true, 0, true);
       return json({
@@ -4579,20 +5234,20 @@ var RPFilmStudio = (() => {
       }
       if (p.job) {
         const j = p.job, s = await unlock(c, r), clip = p.clips[j.clip];
-        const job = await getH3Job2(s.base, s.card, j.id);
-        if (job.client_request_id && job.client_request_id !== p.log[p.log.length - 1].key) {
+        const job2 = await getH3Job2(s.base, s.card, j.id);
+        if (job2.client_request_id && job2.client_request_id !== p.log[p.log.length - 1].key) {
           return await done("error", "上游任务标识发生变化，已停止读取以避免串片", false);
         }
-        if (job.status === "failed" || job.status === "cancelled") {
-          p.log[p.log.length - 1].status = job.status;
+        if (job2.status === "failed" || job2.status === "cancelled") {
+          p.log[p.log.length - 1].status = job2.status;
           delete p.job;
           return await done(
             "error",
-            "上游任务" + (job.status === "failed" ? "失败" : "已取消") + "，请核实后决定是否重拍",
+            "上游任务" + (job2.status === "failed" ? "失败" : "已取消") + "，请核实后决定是否重拍",
             false
           );
         }
-        if (job.status !== "done" || !job.has_video) {
+        if (job2.status !== "done" || !job2.has_video) {
           if (currentTime() - j.since > 6 * 36e5)
             return await done("error", "等待超过六小时，请核实任务后继续查询", false);
           return await done(
@@ -4720,7 +5375,7 @@ var RPFilmStudio = (() => {
         const clip = p.clips[i], take = selected(clip);
         if (take) {
           if (clip.stale) return await done("review", "第 " + (i + 1) + " 段依赖旧尾帧，请选择保留或重拍", false);
-          if (needsFrame(p, i)) return await media2("frame", [take.key], i, !frameRequired(p, i));
+          if (needsFrame(p, i)) return await media3("frame", [take.key], i, !frameRequired(p, i));
           if (p.validate && !take.checked && take.tail) {
             const s2 = await unlock(c, r), frames = [];
             if (i && selected(p.clips[i - 1]).tail)
@@ -4759,17 +5414,17 @@ var RPFilmStudio = (() => {
           images.push(asset.ref);
         }
         const requestKey = await reserve(c, r, p, "video", i);
-        const { job } = await createH3Job2(
+        const { job: job2 } = await createH3Job2(
           s.base,
           s.card,
           { preset: clip.preset, prompt: b.prompt, seconds: clip.seconds, ...images.length ? { images } : {} },
           requestKey
         );
-        p.job = { id: job.id, clip: i, prompt: b.prompt, since: currentTime(), refs: b.refs, from: b.from };
-        settle(p, "accepted", job.id);
-        return await done("waiting", "第 " + (i + 1) + " 段已接单", true, job.status === "done" ? 0 : 1e4);
+        p.job = { id: job2.id, clip: i, prompt: b.prompt, since: currentTime(), refs: b.refs, from: b.from };
+        settle(p, "accepted", job2.id);
+        return await done("waiting", "第 " + (i + 1) + " 段已接单", true, job2.status === "done" ? 0 : 1e4);
       }
-      return await media2(
+      return await media3(
         "export",
         p.clips.map((x) => selected(x).key),
         -1
@@ -4823,8 +5478,8 @@ var RPFilmStudio = (() => {
       if (op === "link" && p.pending.kind === "video" && isH3JobId(b.job)) {
         const i2 = p.pending.clip, values = bindings(p, i2);
         const s = await unlock(c, r);
-        const job = await getH3Job2(s.base, s.card, b.job);
-        if (job.client_request_id && job.client_request_id !== p.pending.key || job.prompt !== values.prompt || job.preset !== p.clips[i2].preset || p.log.some((x) => String(x.job) === String(b.job)))
+        const job2 = await getH3Job2(s.base, s.card, b.job);
+        if (job2.client_request_id && job2.client_request_id !== p.pending.key || job2.prompt !== values.prompt || job2.preset !== p.clips[i2].preset || p.log.some((x) => String(x.job) === String(b.job)))
           fail("任务与当前分镜不符，无法关联");
         p.job = { id: b.job, clip: i2, ...values, since: currentTime() };
         settle(p, "linked", b.job);
@@ -4906,32 +5561,32 @@ var RPFilmStudio = (() => {
     await save(c, r, p, false);
     return json({ ok: true });
   }
-  async function file(c, r, p, key, request, runner = false) {
+  async function file(c, r, p, key, request2, runner = false) {
     const video = p.exports.some((x) => x.file === key) || p.clips.some((x) => x.takes.some((t) => t.key === key));
     const image = p.images.some((x) => x.key === key) || p.clips.some((x) => x.takes.some((t) => t.tail === key));
     if (!validId(key) || !video && !image || runner && !video) fail("素材不存在", 404);
     const response = await servePrivateMedia(
-      request,
+      request2,
       c.bucket,
       prefix(r) + key,
       video ? "video" : "poster",
-      new URL(request.url).searchParams.has("download"),
+      new URL(request2.url).searchParams.has("download"),
       key
     );
     if (!response) fail("素材不存在", 404);
     return response;
   }
-  async function runnerApi(c, request, path) {
-    if (path === "tick" && request.method === "POST") return tick(c);
+  async function runnerApi(c, request2, path) {
+    if (path === "tick" && request2.method === "POST") return tick(c);
     const [id, op, key] = path.split("/");
-    const lease = request.headers.get("X-Studio-Lease");
+    const lease = request2.headers.get("X-Studio-Lease");
     if (!validId(id) || !validId(lease)) fail("领取标识无效", 403);
     const r = await readRow(c, id);
     const p = manifest(r);
     if (!r.active || r.lease !== lease || r.until_ms < currentTime() || !["frame", "export"].includes(p.phase))
       fail("处理权已失效", 409);
-    if (op === "input" && request.method === "GET") return file(c, r, p, key, request, true);
-    if (request.method !== "POST") fail("无效方法", 405);
+    if (op === "input" && request2.method === "GET") return file(c, r, p, key, request2, true);
+    if (request2.method !== "POST") fail("无效方法", 405);
     const dst = prefix(r) + lease;
     if (op === "heartbeat") {
       await c.db.prepare("UPDATE films SET until_ms=? WHERE id=? AND lease=?").bind(currentTime() + 9e5, id, lease).run();
@@ -4939,16 +5594,16 @@ var RPFilmStudio = (() => {
       return json({ ok: true });
     }
     if (op === "fail") {
-      const b = await readBody(request);
+      const b = await readBody(request2);
       hold(p, "error", field(b.message, 360, "合片错误"));
       await save(c, r, p, false, 0, false, true);
       return json({ ok: true });
     }
-    if (p.phase === "frame" && op === "frame" && request.body) {
+    if (p.phase === "frame" && op === "frame" && request2.body) {
       const index = p.clips.findIndex((_, i) => needsFrame(p, i));
       if (index < 0) fail("没有待提帧的片段");
-      if (request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json")) {
-        const b = await readBody(request);
+      if (request2.headers.get("Content-Type")?.toLowerCase().startsWith("application/json")) {
+        const b = await readBody(request2);
         if (b.skipped === true && !frameRequired(p, index)) {
           selected(p.clips[index]).skipFrame = true;
           hold(p, "queued", "第 " + (index + 1) + " 段无需接拍图，已跳过暗场封面");
@@ -4958,7 +5613,7 @@ var RPFilmStudio = (() => {
         fail("必须提供有效的接拍图");
       }
       const data = await collectBlob(
-        readChunks(request.body),
+        readChunks(request2.body),
         3 * MiB,
         () => new H3ApiError(413, "large", "接拍图过大")
       );
@@ -4975,18 +5630,18 @@ var RPFilmStudio = (() => {
       const upload3 = await c.bucket.createMultipartUpload(dst, { httpMetadata: { contentType: "video/mp4" } });
       return json({ uploadId: upload3.uploadId });
     }
-    const upload2 = c.bucket.resumeMultipartUpload(dst, field(request.headers.get("X-Upload-Id"), 2048, "上传标识"));
+    const upload2 = c.bucket.resumeMultipartUpload(dst, field(request2.headers.get("X-Upload-Id"), 2048, "上传标识"));
     if (op === "abort") {
       await upload2.abort();
       return json({ ok: true });
     }
-    if (op === "part" && request.body) {
+    if (op === "part" && request2.body) {
       const number = Number(key);
       if (!Number.isInteger(number) || number < 1 || number > 256) fail("分片超出上限");
-      const declared = Number(request.headers.get("Content-Length"));
+      const declared = Number(request2.headers.get("Content-Length"));
       if (declared > 8 * MiB) fail("分片超出上限", 413);
       const data = await collectBlob(
-        readChunks(request.body),
+        readChunks(request2.body),
         8 * MiB,
         () => new H3ApiError(413, "part_too_large", "分片超出上限")
       );
@@ -4995,7 +5650,7 @@ var RPFilmStudio = (() => {
       return json(part);
     }
     if (op === "finish") {
-      const b = await readBody(request);
+      const b = await readBody(request2);
       if (b.frames !== p.totalSeconds * 24 || !Array.isArray(b.parts) || !b.parts.length || b.parts.length > 256)
         fail("成片帧数或文件分片无效");
       const parts = b.parts.map((x, i) => ({ partNumber: i + 1, etag: field(obj(x).etag, 200, "分片校验值") }));
@@ -5008,14 +5663,14 @@ var RPFilmStudio = (() => {
     }
     return fail("操作不存在", 404);
   }
-  async function studio(request, env, base2 = "", card = "") {
-    const { pathname, origin: origin2 } = new URL(request.url);
+  async function studio(request2, env, base2 = "", card = "") {
+    const { pathname, origin: origin2 } = new URL(request2.url);
     const path = pathname.slice("/__h3/api/studio/".length);
-    const post = request.method === "POST";
+    const post = request2.method === "POST";
     if (!env.ACCESS_TOKEN?.trim()) fail("站点需设置 RP_SYNC_PASSWORD 或 H3_ACCESS_TOKEN 才能使用第三方转发及长片", 403);
-    if (path === "models" && post) return json(await models2(provider(await readBody(request), origin2, true)));
+    if (path === "models" && post) return json(await models3(provider(await readBody(request2), origin2, true)));
     if (path === "image" && post) {
-      const body = await readBody(request, 12 * MiB);
+      const body = await readBody(request2, 12 * MiB);
       const image = await generate(
         imageProvider(body, origin2),
         field(body.prompt, 12e3, "图片描述"),
@@ -5034,14 +5689,14 @@ var RPFilmStudio = (() => {
     if (!studioReady(env)) fail("长片需配置 D1、R2、STUDIO_SECRET 和 RUNNER_TOKEN", 503);
     const c = { db: env.STUDIO_DB, bucket: env.H3_MEDIA, secret: env.STUDIO_SECRET, origin: origin2 };
     if (path.startsWith("runner/")) {
-      if (!await constantTimeEqual(request.headers.get("X-Runner-Token") ?? "", env.RUNNER_TOKEN))
+      if (!await constantTimeEqual(request2.headers.get("X-Runner-Token") ?? "", env.RUNNER_TOKEN))
         fail("后台认证失败", 403);
-      return runnerApi(c, request, path.slice(7));
+      return runnerApi(c, request2, path.slice(7));
     }
-    const cookie = readCookieValue(request.headers.get("Cookie"), "__h3_studio");
-    const token = cookie && /^[a-f0-9-]{72}$/.test(cookie) ? cookie : uuid() + uuid();
+    const cookie2 = readCookieValue(request2.headers.get("Cookie"), "__h3_studio");
+    const token = cookie2 && /^[a-f0-9-]{72}$/.test(cookie2) ? cookie2 : uuid() + uuid();
     const owner = Array.from(await digest2(token), (x) => x.toString(16).padStart(2, "0")).join("");
-    if (path === "projects" && request.method === "GET") {
+    if (path === "projects" && request2.method === "GET") {
       const rows = await c.db.prepare(
         "SELECT id,rev,active,updated,control,json_extract(spec,'$.title') title,json_extract(spec,'$.phase') phase FROM films WHERE owner=? ORDER BY updated DESC LIMIT 100"
       ).bind(owner).all();
@@ -5050,14 +5705,14 @@ var RPFilmStudio = (() => {
         "Set-Cookie": "__h3_studio=" + token + "; Max-Age=31536000; HttpOnly; SameSite=Strict; Path=/__h3" + (origin2.startsWith("https:") ? "; Secure" : "")
       });
     }
-    if (!cookie || cookie !== token) fail("请先刷新项目列表", 403);
-    if (path === "projects" && post) return createFilm(c, owner, await readBody(request, 12 * MiB), base2, card);
+    if (!cookie2 || cookie2 !== token) fail("请先刷新项目列表", 403);
+    if (path === "projects" && post) return createFilm(c, owner, await readBody(request2, 12 * MiB), base2, card);
     const [root, id, op, key] = path.split("/");
     if (root !== "projects" || !validId(id)) fail("项目不存在", 404);
     const r = await readRow(c, id, owner), p = manifest(r);
-    if (!op && request.method === "GET") return json({ ...p, ...summary(r, p), subtitles: subtitles(p) });
-    if (op === "media" && ["GET", "HEAD"].includes(request.method)) return file(c, r, p, key, request);
-    if (op === "action" && post) return action(c, r, await readBody(request));
+    if (!op && request2.method === "GET") return json({ ...p, ...summary(r, p), subtitles: subtitles(p) });
+    if (op === "media" && ["GET", "HEAD"].includes(request2.method)) return file(c, r, p, key, request2);
+    if (op === "action" && post) return action(c, r, await readBody(request2));
     return fail("无效操作", 404);
   }
 

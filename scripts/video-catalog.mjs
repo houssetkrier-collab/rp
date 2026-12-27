@@ -1,0 +1,21 @@
+// Shared defaults for the RP drawer and its Worker. The first model is a suggestion, never a fallback at submission.
+export const videoCatalog = {
+  videos: { label: "中转站 · /v1/videos", url: "", models: [], times: [4,8,12], path: "/videos", list: "/models", frames: 1, note: "使用 multipart 表单，支持首帧。填中转站的 /v1 根地址和视频模型 ID。" },
+  videosjson: { label: "中转站 · /v1/videos（JSON）", url: "", models: [], times: [4,8,12], path: "/videos", list: "/models", note: "适用于要求 JSON、seconds 和 size 的中转站。" },
+  newapi: { label: "New API · /v1/video/generations", url: "", models: [], times: [5,10,15], path: "/video/generations", list: "/models", frames: 1, note: "JSON 通用视频协议。只填你的站点已开通的模型 ID。" },
+  openrouter: { label: "OpenRouter", url: "https://openrouter.ai/api/v1", models: ["bytedance/seedance-2.5","google/veo-3.1","alibaba/wan-3.0","minimax/hailuo-3","runway/gen-4.5"], times: [5,10,15,30], path: "/videos", list: "/videos/models", frames: 2, note: "获取目录后选择模型，可同步可用时长、横竖比例和首尾帧支持。" },
+  ark: { label: "火山方舟 · Seedance", url: "https://ark.cn-beijing.volces.com/api/v3", models: [], times: [5,10,15], path: "/contents/generations/tasks", frames: 2, note: "填写方舟控制台提供的模型 ID 或推理接入点 ep-…，可用首尾帧。" },
+  dashscope: { label: "阿里云百炼 · 万相 / 可灵", url: "https://dashscope.aliyuncs.com/api/v1", models: ["wan2.6-t2v","wan2.6-i2v","wan2.7-t2v","wan2.7-i2v","kling/kling-v4-video-generation"], times: [5,10,15], path: "/services/aigc/video-generation/video-synthesis", frames: 1, note: "按空间地域填写百炼地址。图生视频请选 i2v 模型；可灵使用百炼 Key。" },
+  minimax: { label: "MiniMax 官方 · H3", url: "https://api.minimax.io/v2", models: ["MiniMax-H3","MiniMax-H3-Highspeed","MiniMax-H3-Lite","MiniMax-H3-Max","MiniMax-H3-Max-Turbo"], times: [5,10,15], path: "/video_generation", frames: 2, note: "官方 V2，768P，可用首尾帧。国内账户按控制台填写地址。" },
+  siliconflow: { label: "硅基流动", url: "https://api.siliconflow.cn/v1", models: ["MiniMaxAI/MiniMax-H3"], times: [5,10,15], path: "/video/submit", list: "/models", note: "使用视频提交与查询接口，默认 768p 文生视频。" },
+  vidu: { label: "Vidu", url: "https://api.vidu.com/ent/v2", models: ["viduq3-pro","viduq3-turbo"], times: [5,8,10,15,16], path: "/text2video", frames: 1, note: "支持文生视频和单图首帧。使用 Vidu 开放平台的 API Key。" },
+  pixverse: { label: "PixVerse", url: "https://app-api.pixverse.ai/openapi/v2", models: ["v6","v6-max","v7"], times: [5,8,10], path: "/video/text/generate", note: "文生视频，默认 720p。" },
+  tencent: { label: "腾讯云 · 混元生视频", url: "https://vclm.tencentcloudapi.com", models: ["SubmitHunyuanToVideoJob"], fixed: true, times: [], path: "/", note: "使用 SecretId 与 SecretKey，官方固定接口。720p 文生视频，时长、比例由服务决定，提示词最多 200 字。" },
+  runway: { label: "Runway", url: "https://api.dev.runwayml.com/v1", models: ["gen4.5","gen4_turbo"], times: [5,8,10], path: "/text_to_video", frames: 1, note: "Gen-4.5 支持文生和首帧图生，Gen-4 Turbo 需首帧。" },
+  luma: { label: "Luma · Dream Machine", url: "https://api.lumalabs.ai/dream-machine/v1", models: ["ray-2","ray-flash-2"], times: [5,9], path: "/generations", frames: 2, links: true, note: "可传首尾帧，参考图只接受公开 HTTPS 图片链接。" },
+  grok: { label: "Grok · /v1/videos/generations", url: "https://api.grok.com/v1", models: ["grok-imagine-video","grok-imagine-video-1.5","grok-imagine-video-1.5-lite"], times: [5,10,15], path: "/videos/generations", frames: 1, note: "Grok Imagine 或同协议网关，可用单张首帧。" },
+  gemini: { label: "Google Gemini · Omni", url: "https://generativelanguage.googleapis.com/v1beta", models: ["gemini-omni-1.2-flash"], times: [3,5,8,10,15], path: "/interactions", note: "使用 Interactions 后台任务，支持文生视频。Veo 可选 OpenRouter。" },
+  fal: { label: "fal.ai · Queue", url: "https://queue.fal.run", models: ["fal-ai/vidu/q3/text-to-video","fal-ai/kling-video/v2.6/pro/text-to-video"], times: [5,10,15], path: "", note: "填完整模型路径。适用于 prompt、duration、aspect_ratio 文生视频模型。" },
+  replicate: { label: "Replicate", url: "https://api.replicate.com/v1", models: ["bytedance/seedance-1-pro","bytedance/seedance-1-pro-fast"], times: [5,10], path: "", frames: 1, note: "填写 owner/model，使用官方 predictions 接口，按 Seedance 输入字段提交。" },
+  wavespeed: { label: "WaveSpeedAI", url: "https://api.wavespeed.ai/api/v3", models: ["bytedance/seedance-v1-pro-t2v-720p","bytedance/seedance-v1-pro-t2v-1080p"], times: [5,10], path: "", note: "填完整模型路径。适用于 prompt、duration、aspect_ratio 文生视频模型。" }
+};

@@ -12,18 +12,24 @@ export const isOfficial = (host: string) => /(?:^|\.)runninghub\.(?:cn|ai)\.?$/i
 const models = [
   { id: "minimax_h3", label: "MiniMax H3", path: "minimax/hailuo-h3", resolution: "2K", end: 15 },
   { id: "seedance_25", label: "Seedance 2.5", path: "bytedance/seedance-2.5-token", resolution: "720p", end: 30 },
+  { id: "seedance_25_flash", label: "Seedance 2.5 Flash", path: "bytedance/seedance-2.5-flash-token", resolution: "720p", end: 30 },
+  { id: "kling_3", label: "可灵 3.0", path: "kling-v3.0-std/text-to-video", resolution: "标准", end: 15, text: true },
+  { id: "wan_3", label: "万相 3.0", path: "alibaba/wan-3.0/text-to-video", resolution: "720P", end: 30, text: true },
+  { id: "vidu_q3", label: "Vidu Q3 Turbo", path: "vidu/text-to-video-q3-turbo", resolution: "720p", end: 16, text: true },
 ];
 const catalog = models.flatMap(model => [false, true].map(vertical => {
   const preset: H3PresetInfo = {
     name: "rh_" + model.id + (vertical ? "_portrait" : "_landscape"),
     label: model.label + " · " + model.resolution + (vertical ? " 竖屏 9:16" : " 横屏 16:9"),
     family: "direct", inputKind: "text", available: true,
-    maxImages: 9, maxRefVideos: 3, maxRefAudios: 3,
-    defaultSeconds: 15, durations: model.end === 30 ? [5, 10, 15, 20, 25, 30] : [5, 10, 15],
-    description: "RunningHub 按实际用量计费。支持文字和多模态参考，上传链接约 1 天有效。",
+    maxImages: model.text ? 0 : 9, maxRefVideos: model.text ? 0 : 3, maxRefAudios: model.text ? 0 : 3,
+    defaultSeconds: model.text ? 5 : 15, durations: model.end === 16 ? [5, 8, 10, 15, 16] : model.end === 30 ? [5, 10, 15, 20, 25, 30] : [5, 10, 15],
+    description: model.text ? "该档位仅支持文字输入，按 RunningHub 实际用量计费。" : "RunningHub 按实际用量计费。支持文字和多模态参考，上传链接约 1 天有效。",
   };
   return { model, preset, ratio: vertical ? "9:16" : "16:9" };
 }));
+
+export const defaultSeconds = (name?: string) => catalog.find(x => x.preset.name === name)?.preset.defaultSeconds ?? 15;
 
 type Result = {
   code?: number | string; errorCode?: string | number; errorMessage?: string; msg?: string;
@@ -118,6 +124,12 @@ function submission(p: H3CreateJobPayload) {
   const imageUrls = refs(p.images, preset.maxImages);
   const videoUrls = refs(p.ref_videos, preset.maxRefVideos);
   const audioUrls = refs(p.ref_audios, preset.maxRefAudios);
+  if (model.text) {
+    const opts = model.id === "kling_3" ? { cfgScale: 0.5, sound: true, multiShot: false, shotType: "customize" }
+      : model.id === "vidu_q3" ? { style: "general", resolution: model.resolution, audio: true }
+      : { resolution: model.resolution, audio: true, promptExtend: true };
+    return { path: "/openapi/v2/" + model.path, body: { prompt: p.prompt, duration: String(seconds), aspectRatio: ratio, ...opts } };
+  }
   const minimax = model.id === "minimax_h3";
   const mode = imageUrls || videoUrls || audioUrls
     ? (minimax ? "multimodal-to-video" : "multimodal-video") : "text-to-video";
@@ -143,7 +155,7 @@ function jobOf(data: Result, input?: H3CreateJobPayload): H3UpstreamJob {
   if (!status || (status === "done" && !videoUrl(data))) badResponse();
   return {
     id: taskId(data), status, preset: input?.preset || "", prompt: input?.prompt || "", workflow_id: "",
-    width: null, height: null, seconds: input ? input.seconds ?? 15 : null, sampler_steps: null, interpolate: null,
+    width: null, height: null, seconds: input ? input.seconds ?? defaultSeconds(input.preset) : null, sampler_steps: null, interpolate: null,
     progress: "", error: status === "failed" ? "RunningHub 生成失败，请到官网核对任务" + shortCode(data.errorCode) : "",
     has_video: status === "done", has_poster: false, created_at: input ? new Date().toISOString() : "",
     started_at: "", finished_at: "", client_request_id: "",
@@ -220,7 +232,7 @@ export async function create(key: string, input: H3CreateJobPayload, requestId: 
     if (old && old.fingerprint !== receipt.fingerprint) invalid("请为新的生成任务使用新的请求标识。");
     if (!old?.id) throw new H3ApiError(409, "rh_uncertain", "这次提交可能已受理，请先核对 RunningHub 任务记录，避免重复付费。");
     const job = await getJob(key, old.id);
-    return { job: { ...job, prompt: input.prompt || "", preset: input.preset || "", seconds: input.seconds ?? 15 }, replayed: true };
+    return { job: { ...job, prompt: input.prompt || "", preset: input.preset || "", seconds: input.seconds ?? defaultSeconds(input.preset) }, replayed: true };
   }
   if (!bucket) {
     if (recent.size >= 256) recent.delete(recent.keys().next().value!);

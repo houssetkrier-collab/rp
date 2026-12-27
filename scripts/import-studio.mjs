@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { videoCatalog } from "./video-catalog.mjs";
 const src = resolve(process.argv[2] || "../rph-h3-worker");
 const req = createRequire(join(src, "package.json"));
 const { build } = createRequire(req.resolve("wrangler"))("esbuild");
@@ -11,10 +12,12 @@ const result = await build({
   // Bind the two RP-only adapters without writing to the standalone checkout.
   plugins: [{ name: "rp-video", setup(builder) {
     builder.onResolve({ filter: /^rp-runninghub$/ }, () => ({ path: "runninghub", namespace: "rp" }));
+    builder.onResolve({ filter: /^rp-platforms$/ }, () => ({ path: "video-platforms", namespace: "rp" }));
+    builder.onResolve({ filter: /^rp-catalog$/ }, () => ({ path: "video-catalog", namespace: "rp" }));
     builder.onResolve({ filter: /^\.\/h3-client\.ts$/ }, args => /[\\/]films\.ts$/.test(args.importer)
       ? { path: "video-client", namespace: "rp" } : undefined);
     builder.onLoad({ filter: /.*/, namespace: "rp" }, async args => ({
-      contents: await readFile(new URL("./" + args.path + ".ts", import.meta.url), "utf8"),
+      contents: await readFile(new URL("./" + args.path + (args.path === "video-catalog" ? ".mjs" : ".ts"), import.meta.url), "utf8"),
       loader: "ts", resolveDir: join(src, "src")
     }));
   } }],
@@ -23,6 +26,7 @@ const result = await build({
       'export { studio, studioReady } from "./src/films.ts";',
       'export { H3ApiError } from "./src/h3-client.ts";',
       'export * as rh from "rp-runninghub";',
+      'export * as video from "rp-platforms";',
       'export { provider, models } from "./src/providers.ts";',
       'export { standalone } from "./src/standalone.ts";'
     ].join("\n"),
@@ -41,3 +45,10 @@ if (worker.indexOf(from) < 0 || worker.indexOf(to) < worker.indexOf(from)) throw
 await writeFile(file, worker.slice(0, worker.indexOf(from)) + from +
   "\n// Generated via scripts/import-studio.mjs from houssetkrier-collab/rph-h3-worker@" + revision +
   "\n" + bundle + worker.slice(worker.indexOf(to)));
+
+// Keep the deployed drawer self-contained, including offline copies.
+const drawer = new URL("../page/h3-video.js", import.meta.url);
+const ui = await readFile(drawer, "utf8");
+const start = "/* RP_VIDEO_CATALOG */", end = "/* END_VIDEO_CATALOG */";
+if (!ui.includes(start) || !ui.includes(end)) throw Error("Missing RP video catalog markers");
+await writeFile(drawer, ui.slice(0, ui.indexOf(start)) + start + "\n  const videoCatalog = " + JSON.stringify(videoCatalog, null, 2).replaceAll("\n", "\n  ") + ";\n  " + ui.slice(ui.indexOf(end)));

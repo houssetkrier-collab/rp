@@ -265,6 +265,9 @@
     .fold-group > details.fold[open] {
       background: color-mix(in srgb, var(--surface-2) 45%, var(--surface));
     }
+    #video-options, #video-id-fields { display: grid; gap: 9px; min-width: 0; }
+    #video-help { line-height: 1.55; color: var(--text-2); }
+    #video-model-menu { text-overflow: ellipsis; }
     .conn-summary {
       display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
     }
@@ -1254,12 +1257,35 @@
                   <span class="hint" id="rh-hint" hidden>直连 www.runninghub.cn。验证仅查询账户，生成视频按官方标准计费。</span>
                 </div>
                 <div class="field" id="h3-base-field">
-                  <label for="h3-base-url">H3 接口地址</label>
+                  <label for="h3-base-url" id="h3-base-label">H3 接口地址</label>
                   <input id="h3-base-url" type="url" placeholder="https://your-h3-api.example" autocomplete="off">
                 </div>
                 <div class="field">
                   <label for="h3-card-code" id="h3-key-label">H3 密钥 / 卡密</label>
                   <input id="h3-card-code" type="password" placeholder="粘贴你的 H3 卡密（仅存当前浏览器）" autocomplete="off">
+                </div>
+                <div id="video-options" hidden>
+                  <div id="video-id-fields">
+                    <div class="field">
+                      <div class="field-head">
+                        <label for="video-model">视频模型 ID</label>
+                        <button class="btn sm" id="video-list" type="button">获取模型</button>
+                      </div>
+                      <select id="video-model-menu" aria-label="选择视频模型" hidden></select>
+                      <input id="video-model" type="text" maxlength="160" autocomplete="off" spellcheck="false" placeholder="填写平台提供的模型 ID 或路径">
+                    </div>
+                    <div class="field">
+                      <label for="video-times">可选时长（秒）</label>
+                      <input id="video-times" type="text" autocomplete="off" placeholder="例如 5, 10, 15">
+                      <span class="hint">按模型支持的秒数填写，多个用逗号分隔。生成时在「高级参数」中选择。</span>
+                    </div>
+                  </div>
+                  <div class="field" id="video-region-field" hidden>
+                    <label for="video-region">腾讯云地域</label>
+                    <input id="video-region" type="text" value="ap-guangzhou" autocomplete="off">
+                  </div>
+                  <div class="hint" id="video-help"></div>
+                  <div class="hint">密钥仅用于指定接口。保存不会提交视频，实际使用按平台计费。</div>
                 </div>
                 <div class="row">
                   <button class="btn primary" id="save-conn" type="button">测试并保存</button>
@@ -1764,6 +1790,292 @@
   const connHost = $("#conn-host");
   const connSrc = $("#conn-src");
   const connEditor = $("#conn-editor");
+  /* RP_VIDEO_CATALOG */
+  const videoCatalog = {
+    "videos": {
+      "label": "中转站 · /v1/videos",
+      "url": "",
+      "models": [],
+      "times": [
+        4,
+        8,
+        12
+      ],
+      "path": "/videos",
+      "list": "/models",
+      "frames": 1,
+      "note": "使用 multipart 表单，支持首帧。填中转站的 /v1 根地址和视频模型 ID。"
+    },
+    "videosjson": {
+      "label": "中转站 · /v1/videos（JSON）",
+      "url": "",
+      "models": [],
+      "times": [
+        4,
+        8,
+        12
+      ],
+      "path": "/videos",
+      "list": "/models",
+      "note": "适用于要求 JSON、seconds 和 size 的中转站。"
+    },
+    "newapi": {
+      "label": "New API · /v1/video/generations",
+      "url": "",
+      "models": [],
+      "times": [
+        5,
+        10,
+        15
+      ],
+      "path": "/video/generations",
+      "list": "/models",
+      "frames": 1,
+      "note": "JSON 通用视频协议。只填你的站点已开通的模型 ID。"
+    },
+    "openrouter": {
+      "label": "OpenRouter",
+      "url": "https://openrouter.ai/api/v1",
+      "models": [
+        "bytedance/seedance-2.5",
+        "google/veo-3.1",
+        "alibaba/wan-3.0",
+        "minimax/hailuo-3",
+        "runway/gen-4.5"
+      ],
+      "times": [
+        5,
+        10,
+        15,
+        30
+      ],
+      "path": "/videos",
+      "list": "/videos/models",
+      "frames": 2,
+      "note": "获取目录后选择模型，可同步可用时长、横竖比例和首尾帧支持。"
+    },
+    "ark": {
+      "label": "火山方舟 · Seedance",
+      "url": "https://ark.cn-beijing.volces.com/api/v3",
+      "models": [],
+      "times": [
+        5,
+        10,
+        15
+      ],
+      "path": "/contents/generations/tasks",
+      "frames": 2,
+      "note": "填写方舟控制台提供的模型 ID 或推理接入点 ep-…，可用首尾帧。"
+    },
+    "dashscope": {
+      "label": "阿里云百炼 · 万相 / 可灵",
+      "url": "https://dashscope.aliyuncs.com/api/v1",
+      "models": [
+        "wan2.6-t2v",
+        "wan2.6-i2v",
+        "wan2.7-t2v",
+        "wan2.7-i2v",
+        "kling/kling-v4-video-generation"
+      ],
+      "times": [
+        5,
+        10,
+        15
+      ],
+      "path": "/services/aigc/video-generation/video-synthesis",
+      "frames": 1,
+      "note": "按空间地域填写百炼地址。图生视频请选 i2v 模型；可灵使用百炼 Key。"
+    },
+    "minimax": {
+      "label": "MiniMax 官方 · H3",
+      "url": "https://api.minimax.io/v2",
+      "models": [
+        "MiniMax-H3",
+        "MiniMax-H3-Highspeed",
+        "MiniMax-H3-Lite",
+        "MiniMax-H3-Max",
+        "MiniMax-H3-Max-Turbo"
+      ],
+      "times": [
+        5,
+        10,
+        15
+      ],
+      "path": "/video_generation",
+      "frames": 2,
+      "note": "官方 V2，768P，可用首尾帧。国内账户按控制台填写地址。"
+    },
+    "siliconflow": {
+      "label": "硅基流动",
+      "url": "https://api.siliconflow.cn/v1",
+      "models": [
+        "MiniMaxAI/MiniMax-H3"
+      ],
+      "times": [
+        5,
+        10,
+        15
+      ],
+      "path": "/video/submit",
+      "list": "/models",
+      "note": "使用视频提交与查询接口，默认 768p 文生视频。"
+    },
+    "vidu": {
+      "label": "Vidu",
+      "url": "https://api.vidu.com/ent/v2",
+      "models": [
+        "viduq3-pro",
+        "viduq3-turbo"
+      ],
+      "times": [
+        5,
+        8,
+        10,
+        15,
+        16
+      ],
+      "path": "/text2video",
+      "frames": 1,
+      "note": "支持文生视频和单图首帧。使用 Vidu 开放平台的 API Key。"
+    },
+    "pixverse": {
+      "label": "PixVerse",
+      "url": "https://app-api.pixverse.ai/openapi/v2",
+      "models": [
+        "v6",
+        "v6-max",
+        "v7"
+      ],
+      "times": [
+        5,
+        8,
+        10
+      ],
+      "path": "/video/text/generate",
+      "note": "文生视频，默认 720p。"
+    },
+    "tencent": {
+      "label": "腾讯云 · 混元生视频",
+      "url": "https://vclm.tencentcloudapi.com",
+      "models": [
+        "SubmitHunyuanToVideoJob"
+      ],
+      "fixed": true,
+      "times": [],
+      "path": "/",
+      "note": "使用 SecretId 与 SecretKey，官方固定接口。720p 文生视频，时长、比例由服务决定，提示词最多 200 字。"
+    },
+    "runway": {
+      "label": "Runway",
+      "url": "https://api.dev.runwayml.com/v1",
+      "models": [
+        "gen4.5",
+        "gen4_turbo"
+      ],
+      "times": [
+        5,
+        8,
+        10
+      ],
+      "path": "/text_to_video",
+      "frames": 1,
+      "note": "Gen-4.5 支持文生和首帧图生，Gen-4 Turbo 需首帧。"
+    },
+    "luma": {
+      "label": "Luma · Dream Machine",
+      "url": "https://api.lumalabs.ai/dream-machine/v1",
+      "models": [
+        "ray-2",
+        "ray-flash-2"
+      ],
+      "times": [
+        5,
+        9
+      ],
+      "path": "/generations",
+      "frames": 2,
+      "links": true,
+      "note": "可传首尾帧，参考图只接受公开 HTTPS 图片链接。"
+    },
+    "grok": {
+      "label": "Grok · /v1/videos/generations",
+      "url": "https://api.grok.com/v1",
+      "models": [
+        "grok-imagine-video",
+        "grok-imagine-video-1.5",
+        "grok-imagine-video-1.5-lite"
+      ],
+      "times": [
+        5,
+        10,
+        15
+      ],
+      "path": "/videos/generations",
+      "frames": 1,
+      "note": "Grok Imagine 或同协议网关，可用单张首帧。"
+    },
+    "gemini": {
+      "label": "Google Gemini · Omni",
+      "url": "https://generativelanguage.googleapis.com/v1beta",
+      "models": [
+        "gemini-omni-1.2-flash"
+      ],
+      "times": [
+        3,
+        5,
+        8,
+        10,
+        15
+      ],
+      "path": "/interactions",
+      "note": "使用 Interactions 后台任务，支持文生视频。Veo 可选 OpenRouter。"
+    },
+    "fal": {
+      "label": "fal.ai · Queue",
+      "url": "https://queue.fal.run",
+      "models": [
+        "fal-ai/vidu/q3/text-to-video",
+        "fal-ai/kling-video/v2.6/pro/text-to-video"
+      ],
+      "times": [
+        5,
+        10,
+        15
+      ],
+      "path": "",
+      "note": "填完整模型路径。适用于 prompt、duration、aspect_ratio 文生视频模型。"
+    },
+    "replicate": {
+      "label": "Replicate",
+      "url": "https://api.replicate.com/v1",
+      "models": [
+        "bytedance/seedance-1-pro",
+        "bytedance/seedance-1-pro-fast"
+      ],
+      "times": [
+        5,
+        10
+      ],
+      "path": "",
+      "frames": 1,
+      "note": "填写 owner/model，使用官方 predictions 接口，按 Seedance 输入字段提交。"
+    },
+    "wavespeed": {
+      "label": "WaveSpeedAI",
+      "url": "https://api.wavespeed.ai/api/v3",
+      "models": [
+        "bytedance/seedance-v1-pro-t2v-720p",
+        "bytedance/seedance-v1-pro-t2v-1080p"
+      ],
+      "times": [
+        5,
+        10
+      ],
+      "path": "",
+      "note": "填完整模型路径。适用于 prompt、duration、aspect_ratio 文生视频模型。"
+    }
+  };
+  /* END_VIDEO_CATALOG */
   const providerSelect = $("#h3-provider");
   const runningHub = () => status?.provider === "runninghub";
   let connectionRevision = 0;
@@ -2051,6 +2363,8 @@
 
   async function request(path, options = {}) {
     const headers = new Headers(options.headers || undefined);
+    const scope = currentAccountScope();
+    if (scope && options.method === "POST" && ["/jobs", "/uploads", "/studio/projects"].includes(path)) headers.set("X-RP-Video-Scope", scope);
     const response = await fetch("/__h3/api" + path, { credentials: "same-origin", ...options, headers });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -2085,27 +2399,131 @@
     try { return new URL(rawUrl).host; } catch { return rawUrl || ""; }
   }
 
+  const externalProvider = () => Boolean(videoCatalog[status?.provider]);
+  const otherVideo = () => runningHub() || externalProvider();
+  const thirdPartyJob = job => /^rh_/.test(job?.preset || "") || /^(mp|ml)_[0-9a-f]{12}_/.test(job?.id || "");
+  const modelInput = $("#video-model");
+  const modelMenu = $("#video-model-menu");
+  const platformTimes = $("#video-times");
+  const getModelsButton = $("#video-list");
+  const regionInput = $("#video-region");
+  const platformSpec = () => videoCatalog[providerSelect.value];
+  const profileFor = () => status?.videoProfiles?.[providerSelect.value];
+  const providerName = () => runningHub() ? "RunningHub" : videoCatalog[status?.provider]?.label || shortHost(status?.baseUrl);
+  const apiRoot = () => baseUrlInput.value.trim().replace(/\/+$/, "");
+  let knownModels = [];
+  let modelRequest = 0;
+  for (const [id, spec] of Object.entries(videoCatalog)) {
+    providerSelect.append(new Option(spec.label, id));
+  }
+  function showModels(rows) {
+    knownModels = rows;
+    modelMenu.replaceChildren(new Option("选用模型，也可以直接输入 ID", ""),
+      ...rows.map(row => new Option(row.id, row.id)));
+    modelMenu.hidden = !rows.length;
+    if (rows.some(row => row.id === modelInput.value)) modelMenu.value = modelInput.value;
+  }
+  function updateModel() {
+    const spec = platformSpec();
+    if (!spec) return;
+    const match = knownModels.find(x => x.id === modelInput.value.trim());
+    modelMenu.value = match?.id || "";
+    const model = modelInput.value.toLowerCase();
+    const times = match?.times || (spec === videoCatalog.openrouter && model.includes("veo") ? [4,6,8]
+      : spec === videoCatalog.openrouter && model.includes("runway/") ? [5,8,10]
+      : spec === videoCatalog.openrouter && model.includes("hailuo") ? [5,10,15]
+      : spec === videoCatalog.fal && model.includes("kling") ? [5,10] : spec.times);
+    platformTimes.value = times.join(", ");
+    platformTimes.readOnly = Boolean(match?.times);
+  }
+  modelMenu.addEventListener("change", () => {
+    if (modelMenu.value) { modelInput.value = modelMenu.value; updateModel(); }
+  });
+  modelInput.addEventListener("input", updateModel);
+  function formProfile() {
+    const model = modelInput.value.trim();
+    const saved = profileFor();
+    const match = knownModels.find(x => x.id === model && x.times) ||
+      (saved?.model === model && saved.baseUrl === apiRoot() ? saved : null);
+    return {
+      provider: providerSelect.value, baseUrl: apiRoot(), model,
+      times: platformTimes.value.split(/[,，、\s]+/).filter(Boolean).map(Number),
+      ...(match ? { frames: match.frames, ratios: match.ratios } : {}),
+      ...(providerSelect.value === "tencent" ? { region: regionInput.value.trim() } : {}),
+      ...(cardInput.value.trim() ? { apiKey: cardInput.value.trim() } : {})
+    };
+  }
   function syncProviderFields() {
-    const rh = providerSelect.value === "runninghub";
-    $("#h3-base-field").hidden = rh;
-    baseUrlInput.disabled = rh;
+    const rh = providerSelect.value === "runninghub", spec = platformSpec();
+    const fixed = Boolean(spec?.fixed);
+    const savedKey = spec ? profileFor()?.baseUrl === apiRoot() : rh ? status?.runninghubConfigured
+      : status?.h3Local || (!otherVideo() && status?.cardSource === "local");
+    $("#h3-base-field").hidden = rh || fixed;
+    baseUrlInput.disabled = rh || fixed || saveConnBtn.disabled;
+    $("#h3-base-label").textContent = spec ? "接口根地址" : "H3 接口地址";
+    baseUrlInput.placeholder = spec ? spec.url || "https://你的中转站/v1" : "https://your-h3-api.example";
     $("#rh-hint").hidden = !rh;
-    $("#h3-key-label").textContent = rh ? "RunningHub API Key" : "H3 密钥 / 卡密";
-    const saved = rh ? status?.runninghubConfigured : (status?.h3Local || (!runningHub() && status?.cardSource === "local"));
-    cardInput.placeholder = saved ? "已保存，留空可继续使用" : rh ? "粘贴 RunningHub API Key" : "粘贴你的 H3 卡密";
+    $("#video-options").hidden = !spec;
+    $("#video-id-fields").hidden = fixed;
+    $("#video-region-field").hidden = !fixed;
+    $("#video-help").textContent = spec?.note || "";
+    $("#video-list").hidden = !spec?.list;
+    $("#h3-key-label").textContent = fixed ? "腾讯云 SecretId:SecretKey" : spec ? "API Key" : rh ? "RunningHub API Key" : "H3 密钥 / 卡密";
+    cardInput.placeholder = savedKey ? "已保存，留空可继续使用" : fixed ? "SecretId:SecretKey" : spec || rh ? "粘贴此平台的 API Key" : "粘贴你的 H3 卡密";
+    if (!saveConnBtn.disabled) saveConnBtn.textContent = spec ? "保存并使用" : "测试并保存";
+  }
+  function loadProviderEditor() {
+    modelRequest++;
+    getModelsButton.disabled = false;
+    getModelsButton.textContent = "获取模型";
+    cardInput.value = "";
+    const spec = platformSpec(), saved = profileFor();
+    baseUrlInput.value = spec ? saved?.baseUrl || spec.url : status?.h3BaseUrl ?? (otherVideo() ? "" : status?.baseUrl || status?.defaultBaseUrl || "");
+    showModels((spec?.models || []).map(id => ({ id })));
+    modelInput.value = saved?.model || spec?.models[0] || "";
+    regionInput.value = saved?.region || "ap-guangzhou";
+    updateModel();
+    if (saved?.times) platformTimes.value = saved.times.join(", ");
+    syncProviderFields();
   }
   function resetProviderEditor() {
-    providerSelect.value = runningHub() ? "runninghub" : "h3";
-    baseUrlInput.value = status?.h3BaseUrl ?? (runningHub() ? "" : status?.baseUrl || status?.defaultBaseUrl || "");
-    cardInput.value = "";
-    syncProviderFields();
+    providerSelect.value = status?.provider || "h3";
+    loadProviderEditor();
   }
   providerSelect.addEventListener("change", () => {
-    cardInput.value = "";
-    syncProviderFields();
+    loadProviderEditor();
     showNotice("");
     renderComposer();
-    cardInput.focus();
+    if (platformSpec() && !apiRoot()) baseUrlInput.focus();
+    else cardInput.focus();
+  });
+  baseUrlInput.addEventListener("input", () => {
+    if (!platformSpec()) return;
+    modelRequest++;
+    cardInput.value = "";
+    getModelsButton.disabled = false;
+    getModelsButton.textContent = "获取模型";
+    showModels(platformSpec().models.map(id => ({ id })));
+    platformTimes.readOnly = false;
+    syncProviderFields();
+  });
+  getModelsButton.addEventListener("click", async () => {
+    const form = formProfile(), n = ++modelRequest;
+    if (!form.baseUrl) return showNotice("请填写视频接口地址。", true);
+    if (!form.apiKey && profileFor()?.baseUrl !== form.baseUrl) return showNotice("请先填写该地址的 API Key。", true);
+    getModelsButton.disabled = true;
+    getModelsButton.textContent = "获取中…";
+    try {
+      const result = await post("/video/models", form);
+      if (n !== modelRequest) return;
+      showModels(result.items);
+      updateModel();
+      showNotice("已获取 " + result.items.length + " 个模型。请选择视频模型，保存后生效。");
+    } catch (error) {
+      if (n === modelRequest) showNotice(error.message, true);
+    } finally {
+      if (n === modelRequest) { getModelsButton.disabled = false; getModelsButton.textContent = "获取模型"; }
+    }
   });
 
   function renderConnBox() {
@@ -2114,14 +2532,14 @@
     connSummary.hidden = showEditor;
     connEditor.hidden = !showEditor;
     cancelConnBtn.hidden = !configured;
-    clearConnBtn.hidden = status?.cardSource !== "local" && !status?.runninghubConfigured;
+    clearConnBtn.hidden = status?.cardSource !== "local" && !status?.runninghubConfigured && !Object.keys(status?.videoProfiles || {}).length;
     const activeBase = status?.baseUrl || status?.defaultBaseUrl || "";
     if (!showEditor) resetProviderEditor();
     else syncProviderFields();
     if (configured) {
-      connHost.textContent = "已连接 " + (runningHub() ? "RunningHub" : shortHost(activeBase));
-      connSrc.textContent = status.cardSource === "local" ? "本地配置" : "服务端默认";
-      connPill.textContent = runningHub() ? "RunningHub" : shortHost(activeBase);
+      connHost.textContent = externalProvider() ? providerName() + " · " + (profileFor()?.model || "") : "已连接 " + (runningHub() ? "RunningHub" : shortHost(activeBase));
+      connSrc.textContent = externalProvider() ? "已保存" : status.cardSource === "local" ? "本地配置" : "服务端默认";
+      connPill.textContent = otherVideo() ? providerName().split(" · ")[0] : shortHost(activeBase);
       connPill.classList.add("ok");
       connPill.hidden = false;
     } else {
@@ -2225,7 +2643,7 @@
       try { localStorage.setItem(STORAGE_KEYS.presetsCache, JSON.stringify({ at: Date.now(), presets: allPresets })); } catch {}
     }
     const mobilePreset = matchMedia("(max-width: 639px)").matches &&
-      presetChoices.find((item) => ["standard_portrait", "easy_15_portrait", "rh_minimax_h3_portrait"].includes(item.name));
+      presetChoices.find((item) => ["standard_portrait", "easy_15_portrait", "rh_minimax_h3_portrait"].includes(item.name) || (externalProvider() && item.name.endsWith("_portrait")));
     const fallback = (mobilePreset || presetChoices[0])?.name || "";
     const prev = preferredPreset || presetInput.value;
     const hasPrevious = presetChoices.some((item) => item.name === prev);
@@ -2255,31 +2673,37 @@
     if (saveConnBtn.disabled || submitting) return;
     const rh = providerSelect.value === "runninghub";
     const baseUrl = baseUrlInput.value.trim();
+    const spec = platformSpec();
+    const form = spec ? formProfile() : null;
     const cardCode = cardInput.value.trim();
     const defaultBase = status?.defaultBaseUrl || "";
-    if (!rh && !baseUrl && !defaultBase) {
-      showNotice("请先填写 H3 接口地址。", true);
+    if (!rh && !baseUrl && (spec || !defaultBase)) {
+      showNotice("请先填写视频接口地址。", true);
       baseUrlInput.focus();
       return;
     }
     const norm = (u) => u.replace(/\/+$/, "").replace(/\/(?:api\/v1|v1)$/i, "").toLowerCase();
-    const savedBase = status?.h3BaseUrl ?? (runningHub() ? "" : status?.baseUrl || defaultBase);
-    const hasSavedCard = status?.h3Local || (!runningHub() && status?.cardSource === "local");
-    const canReuse = rh ? status?.runninghubConfigured :
-      (hasSavedCard && (!runningHub() || norm(baseUrl || defaultBase) === norm(savedBase))) ||
+    const savedBase = status?.h3BaseUrl ?? (otherVideo() ? "" : status?.baseUrl || defaultBase);
+    const hasSavedCard = status?.h3Local || (!otherVideo() && status?.cardSource === "local");
+    const canReuse = spec ? profileFor()?.baseUrl === apiRoot() : rh ? status?.runninghubConfigured :
+      (hasSavedCard && (!otherVideo() || norm(baseUrl || defaultBase) === norm(savedBase))) ||
       (!hasSavedCard && status?.serverCardConfigured && norm(baseUrl || defaultBase) === norm(defaultBase));
     if (!cardCode && !canReuse) {
-      showNotice(rh ? "请填写 RunningHub API Key。" : "使用自定义 H3 接口地址时请填写对应的 H3 卡密。", true);
+      showNotice(spec ? "请填写该地址对应的密钥。" : rh ? "请填写 RunningHub API Key。" : "使用自定义 H3 接口地址时请填写对应的 H3 卡密。", true);
       cardInput.focus();
       return;
     }
+    if (spec && !form.model) { showNotice("请填写模型 ID。", true); modelInput.focus(); return; }
+    if (spec && !spec.fixed && !form.times.length) { showNotice("请填写模型支持的时长。", true); return; }
+    modelRequest++;
+    for (const el of [modelInput,modelMenu,platformTimes,getModelsButton,regionInput]) el.disabled = true;
     providerSelect.disabled = cardInput.disabled = cancelConnBtn.disabled = true;
     baseUrlInput.disabled = true;
     saveConnBtn.disabled = true;
-    saveConnBtn.textContent = "正在验证…";
+    saveConnBtn.textContent = spec ? "正在保存…" : "正在验证…";
     showNotice("");
     try {
-      const res = await post("/config", rh
+      const res = await post("/config", spec ? form : rh
         ? { provider: "runninghub", ...(cardCode ? { apiKey: cardCode } : {}) }
         : { baseUrl, ...(cardCode ? { cardCode } : {}) });
       connectionRevision++;
@@ -2289,6 +2713,7 @@
       status = {
         ...status,
         provider: res.provider || "h3",
+        videoProfiles: res.videoProfiles || {},
         runninghubConfigured: Boolean(res.runninghubConfigured),
         h3Local: res.h3Local,
         h3BaseUrl: res.h3BaseUrl,
@@ -2313,19 +2738,20 @@
         void reconcilePendingSubmissions();
         schedulePoll(0);
       }
-      showNotice("连接验证通过，已保存至当前浏览器。");
+      showNotice(spec ? "已保存视频配置。模型权限和参数将在提交时由平台确认。" : "连接验证通过，已保存至当前浏览器。");
     } catch (error) {
       showNotice(error.message, true);
     } finally {
       providerSelect.disabled = cardInput.disabled = cancelConnBtn.disabled = false;
-      syncProviderFields();
       saveConnBtn.disabled = false;
-      saveConnBtn.textContent = "测试并保存";
+      for (const el of [modelInput,modelMenu,platformTimes,getModelsButton,regionInput]) el.disabled = false;
+      getModelsButton.textContent = "获取模型";
+      syncProviderFields();
     }
   }
 
   async function clearConnection() {
-    if (submitting || (status?.runninghubConfigured && !confirm("清除本浏览器保存的 RunningHub API Key 和 H3 配置？历史成片将保留。"))) return;
+    if (submitting || ((status?.runninghubConfigured || Object.keys(status?.videoProfiles || {}).length) && !confirm("清除本浏览器保存的所有视频平台密钥和 H3 配置？历史成片将保留。"))) return;
     clearConnBtn.disabled = true;
     showNotice("");
     try {
@@ -2337,6 +2763,7 @@
       status = {
         ...status,
         provider: res.provider || "h3",
+        videoProfiles: res.videoProfiles || {},
         runninghubConfigured: Boolean(res.runninghubConfigured),
         h3Local: res.h3Local,
         h3BaseUrl: res.h3BaseUrl,
@@ -2382,6 +2809,7 @@
     editingConn = true;
     resetProviderEditor();
     renderConnBox();
+    renderComposer();
     cardInput.focus();
   });
   cancelConnBtn.addEventListener("click", () => {
@@ -2642,6 +3070,12 @@
     };
   }
 
+  // Inline image data is only needed for the first POST. Recovery uses the request ID.
+  function videoStorageValue(key, value) {
+    if (key === "images" && Array.isArray(value) && value.some(ref => typeof ref === "string" && ref.startsWith("data:image/"))) return [];
+    return value;
+  }
+
   function writeHistory() {
     const items = Array.from(localJobs.values()).sort(newestFirst);
     const priority = (job) => active(job) || (job.status === "done" && job.hasVideo && !job.persisted);
@@ -2649,7 +3083,7 @@
     const secondary = items.filter((job) => !priority(job)).slice(0, 60);
     const kept = essential.concat(secondary);
     const trySave = (list) => {
-      localStorage.setItem(STORAGE_KEYS.history, JSON.stringify(list));
+      localStorage.setItem(STORAGE_KEYS.history, JSON.stringify(list, videoStorageValue));
       try { localStorage.removeItem(STORAGE_KEYS.legacyHistory); } catch {}
     };
     const pruneMemory = (savedList) => {
@@ -2744,7 +3178,7 @@
     }
     const save = () => {
       if (!entries.length) localStorage.removeItem(STORAGE_KEYS.pendingSubmissions);
-      else localStorage.setItem(STORAGE_KEYS.pendingSubmissions, JSON.stringify(entries));
+      else localStorage.setItem(STORAGE_KEYS.pendingSubmissions, JSON.stringify(entries, videoStorageValue));
     };
     try {
       save();
@@ -2875,7 +3309,7 @@
           return;
         }
       } catch {}
-      if (!data && runningHub()) throw new Error("未找到可恢复的 RunningHub 任务，请先查官网记录，核实后再决定是否重新提交。");
+      if (!data && otherVideo()) throw new Error("未找到可恢复的平台任务，请先查官网记录，核实后再决定是否重新提交。");
       if (!data) {
         data = await post("/jobs", {
           ...entry.payload,
@@ -3353,6 +3787,7 @@
   function resetDraftKey() { draftKey = null; }
   function selectedPreset() { return presetChoices.find((item) => item.name === presetInput.value); }
   function presetDurations(preset) {
+    if (preset?.fixedDuration) return [];
     return Array.isArray(preset?.durations) && preset.durations.length ? preset.durations : [preset?.defaultSeconds || 15];
   }
 
@@ -3366,10 +3801,10 @@
 
   function renderGenerateButton(mismatch = segmentDurationMismatch()) {
     const hasCard = Boolean(status?.cardConfigured);
-    const pendingSwitch = (providerSelect.value === "runninghub") !== runningHub();
+    const pendingSwitch = providerSelect.value !== (status?.provider || "h3") || (editingConn && Boolean(platformSpec()));
     submit.disabled = submitting || pendingSwitch || Boolean(compilation) || !hasCard || !selectedPreset() || hasExcessAssets() || Boolean(mismatch);
-    if (pendingSwitch) submit.textContent = "请先测试并保存连接";
-    else if (mismatch) submit.textContent = "当前预设不支持 " + mismatch + " 秒，请切预设或拆 15 秒";
+    if (pendingSwitch) submit.textContent = "请先保存视频配置";
+    else if (mismatch) submit.textContent = otherVideo() ? "这段需要 " + mismatch + " 秒，请调整时长或模型" : "当前预设不支持 " + mismatch + " 秒，请切预设或拆 15 秒";
     else if (!presetRequest) submit.textContent = submitting ? "正在提交任务…" : !hasCard ? "请先配置视频服务" : "生成视频";
   }
 
@@ -3521,15 +3956,15 @@
     const showA = maxA > 0 || refAudios.length > 0;
     advancedBox.hidden = !preset && !showV && !showA;
     for (const control of [optInterpolate, optResolution, optSteps]) {
-      control.closest(".field").hidden = runningHub();
-      control.disabled = busy || runningHub();
-      if (runningHub()) control.value = "";
+      control.closest(".field").hidden = otherVideo();
+      control.disabled = busy || otherVideo();
+      if (otherVideo()) control.value = "";
     }
     if ((refVideos.length > maxV || refAudios.length > maxA) && !advancedBox.open) advancedBox.open = true;
 
     secondsField.hidden = durations.length < 2;
     if (!secondsField.hidden) {
-      const sig = durations.join(",");
+      const sig = (otherVideo() ? preset.name : "") + durations.join(",");
       if (optSeconds.dataset.sig !== sig) {
         optSeconds.dataset.sig = sig;
         optSeconds.replaceChildren(...durations.map((s) => new Option(s + " 秒", String(s))));
@@ -5622,7 +6057,7 @@
       let key;
       if (matched) {
         key = matched.key;
-        if (runningHub()) { await retryPendingSubmission(matched); return; }
+        if (otherVideo()) { await retryPendingSubmission(matched); return; }
         draftKey = key;
         payload = matched.payload;
         assetMeta = matched.assetMeta || {};
@@ -6070,7 +6505,7 @@
       const localOnlyMismatch = !job.persisted && isJobAccountMismatch(job);
       const promptMsg = localOnlyMismatch
         ? "该任务属于其他 H3 接口/卡密，仅从本地记录移除（不会删除原账号的上游任务），确认移除？"
-        : (job.preset?.startsWith("rh_") ? "仅删除本站记录与成片，RunningHub 官网任务仍会继续。确认删除？" : "删除这条任务及已保存的成片？");
+        : (thirdPartyJob(job) ? "仅删除本站记录与成片，平台任务仍会继续。确认删除？" : "删除这条任务及已保存的成片？");
       if (!confirm(promptMsg)) return;
       if (localOnlyMismatch) {
         removeJob(job.id);
@@ -6314,7 +6749,7 @@
       }, "next-part");
       if (findUpscalePreset()) actionButton("超分", "", () => runJobAction(job, "upscale"));
     }
-    if (active(job) && !job.preset?.startsWith("rh_")) actionButton("取消", "danger", () => runJobAction(job, "cancel"), "cancel", accountMismatch);
+    if (active(job) && !thirdPartyJob(job)) actionButton("取消", "danger", () => runJobAction(job, "cancel"), "cancel", accountMismatch);
     actionButton("再来一条", "", (button) => recompose(job, button));
     actionButton("删除", "danger", () => runJobAction(job, "delete"));
     card.append(actions);
@@ -7290,13 +7725,13 @@ function setFilmPresets() {
     previous = sel.value;
   const opts = presetChoices.flatMap((p) =>
     [...new Set(presetDurations(p))]
-      .filter((n) => n === 15 || n === 30)
+      .filter((n) => !p.fixedDuration && (n === 15 || n === 30))
       .map((n) => {
         const el = new Option(p.label + " · " + n + " 秒 / 段", JSON.stringify([p.name, n]));
         return el;
       }),
   );
-  if (!opts.length) opts.push(new Option("请先在创作页连接 H3", ""));
+  if (!opts.length) opts.push(new Option(status?.cardConfigured ? "当前模型只适用于短片，长片需每段 15 或 30 秒" : "请先在创作页连接视频服务", ""));
   sel.replaceChildren(...opts);
   const same = opts.find((o) => o.value === previous);
   sel.value = (

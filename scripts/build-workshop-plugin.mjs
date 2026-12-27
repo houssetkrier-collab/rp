@@ -12,7 +12,7 @@ const { build } = createRequire(req.resolve("wrangler"))("esbuild");
 
 const PLUGIN_ID = "rp-video-studio";
 const PLUGIN_NAME = "RP 多平台视频工作台";
-const PLUGIN_VERSION = "4.0.1";
+const PLUGIN_VERSION = "4.0.2";
 const REQUIRES_API = 11;
 
 const readUtf8 = (rel) => readFile(join(root, rel), "utf8").then((s) => s.replace(/\r\n/g, "\n"));
@@ -100,8 +100,50 @@ const drawerPatches = [
   ['    stopStudioWatch();\n', "", 2],
   ['    if (selectedTab === "studio") void refreshStudio();\n', ""],
   ['    if (tab !== "studio") stopStudioWatch();\n', ""],
+  [
+    `      film("chat-key").value=film("img-key").value="";
+      film("project").replaceChildren();
+      film("drawn").replaceChildren();
+      if (drawingUrl) { URL.revokeObjectURL(drawingUrl); drawingUrl = ""; }
+      currentProject="";\n`,
+    "",
+  ],
   [studioJsChunk, ""],
   ["  initStudio();\n", ""],
+
+  // Accurate Workshop storage & version wording: third-party keys live in ctx.storage (synced with RP-Hub cloud sync),
+  // whereas native H3 card stays in host browser cookie.
+  [
+    '<span class="hint" id="rh-hint" hidden>直连 www.runninghub.cn。验证仅查询账户，生成视频按官方标准计费。</span>',
+    '<span class="hint" id="rh-hint" hidden>经站点转发或直连 www.runninghub.cn。API Key 存入本插件存储并随 RP-Hub 云同步保存；验证仅查询账户，生成视频按官方标准计费。</span>',
+  ],
+  [
+    '<input id="h3-card-code" type="password" placeholder="粘贴你的 H3 卡密（仅存当前浏览器）" autocomplete="off">',
+    '<input id="h3-card-code" type="password" placeholder="粘贴你的 H3 卡密（原生 H3 仅存当前浏览器）" autocomplete="off">',
+  ],
+  [
+    '<div class="hint">密钥仅用于指定接口。保存不会提交视频，实际使用按平台计费。</div>',
+    '<div class="hint">密钥仅用于指定接口，存入本插件存储并随 RP-Hub 云同步保存（清除或卸载时移除）。保存不会提交视频，实际使用按平台计费。</div>',
+  ],
+  [
+    `<p>用中转站时，请按服务商文档选择对应的视频接口和提交格式。</p>
+                </details>`,
+    `<p>用中转站时，请按服务商文档选择对应的视频接口和提交格式。</p>
+                  <p>运行环境：原生 H3 需测试版 2026.11.30+；RunningHub 与多平台转发需测试版 2026.12.01.2+ 且登录云同步。第三方平台密钥会随 RP-Hub 云同步保存，原生 H3 卡密仍仅存当前浏览器。</p>
+                </details>`,
+  ],
+  [
+    'cardInput.placeholder = savedKey ? "已保存，留空可继续使用" : fixed ? "SecretId:SecretKey" : spec || rh ? "粘贴此平台的 API Key" : "粘贴你的 H3 卡密";',
+    'cardInput.placeholder = savedKey ? "已保存，留空可继续使用" : fixed ? "SecretId:SecretKey（随云同步保存）" : spec || rh ? "粘贴此平台的 API Key（随云同步保存）" : "粘贴你的 H3 卡密（仅存当前浏览器）";',
+  ],
+  [
+    'showNotice(spec ? "已保存视频配置。模型权限和参数将在提交时由平台确认。" : "连接验证通过，已保存至当前浏览器。");',
+    'showNotice(spec ? "已保存视频配置（密钥随云同步保存）。模型权限和参数将在提交时由平台确认。" : rh ? "连接验证通过，RunningHub 密钥已保存（随云同步保存）。" : "连接验证通过，H3 配置已保存至当前浏览器。");',
+  ],
+  [
+    'showNotice(status.cardConfigured ? "已清除本地配置，当前使用服务端默认配置。" : "已清除本地接口与卡密配置。");',
+    'showNotice(status.cardConfigured ? "已清除已保存配置，当前使用服务端默认配置。" : "已清除已保存的接口与密钥配置。");',
+  ],
 
   // Style Shadow DOM selects and modal confirmation dialogs to match RP-Hub theme.
   ["  document.body.append(host);\n", "  document.body.append(host);\n  styleControls(ui);\n"],
@@ -142,7 +184,7 @@ const drawerPatches = [
   // Replace all browser confirm() calls with in-drawer modal ask().
   [
     '    if (submitting || ((status?.runninghubConfigured || Object.keys(status?.videoProfiles || {}).length) && !confirm("清除本浏览器保存的所有视频平台密钥和 H3 配置？历史成片将保留。"))) return;\n',
-    '    if (submitting) return;\n    if ((status?.runninghubConfigured || Object.keys(status?.videoProfiles || {}).length) && !await ask(ui, "清除视频配置", "清除本插件保存的所有视频平台密钥和 H3 配置？历史成片记录将保留。")) return;\n',
+    '    if (submitting) return;\n    if ((status?.runninghubConfigured || Object.keys(status?.videoProfiles || {}).length) && !await ask(ui, "清除视频配置", "清除本插件保存的所有视频平台密钥（云同步副本会一并清除）和 H3 配置？历史成片记录将保留。")) return;\n',
   ],
   [
     '    if (!ids.length || !confirm("删除选中的 " + ids.length + " 条任务及成片？")) return;',
@@ -169,8 +211,8 @@ const drawerPatches = [
     '    else if (status?.r2Enabled && updated.hasVideo && !thirdPartyJob(updated) && !saveChecks.has(id)) {',
   ],
   [
-    '    return active(job) || (status?.r2Enabled && job.status === "done" && job.hasVideo && !job.persisted &&',
-    '    return active(job) || (!thirdPartyJob(job) && status?.r2Enabled && job.status === "done" && job.hasVideo && !job.persisted &&',
+    '    return (active(job) && !isPollStopped(job)) || (status?.r2Enabled && job.status === "done" && job.hasVideo && !job.persisted &&',
+    '    return (active(job) && !isPollStopped(job)) || (!thirdPartyJob(job) && status?.r2Enabled && job.status === "done" && job.hasVideo && !job.persisted &&',
   ],
 
   // Play & download third-party completed videos via resolved direct/blob URLs, with automatic hydration on reload.
@@ -311,6 +353,8 @@ const head = `// ${PLUGIN_NAME} v${PLUGIN_VERSION}（RP-Hub 创意工坊插件�
 // 原版 RP-Hub 前端版权归 STA1N156 所有。
 //
 // 功能概览：
+// - 运行环境：原生 H3 模式需 RP-Hub 测试版 2026.11.30+；RunningHub 与多平台转发（/api/rp-userscript-proxy）需测试版 2026.12.01.2+ 且登录云同步。
+// - 存储说明：第三方视频平台配置与密钥保存于本插件存储（ctx.storage，随 RP-Hub 云同步保存，清除或卸载时移除）；原生 H3 卡密仍仅存当前浏览器。
 // - 保留原生 H3 卡密模式（复用测试版外壳 /__h3 接口与 R2 归档、角色片库、高光分镜卡、划词拍这段与双轨导演分镜）。
 // - 新增 RunningHub 官方 API Key 模式（6 款模型，支持多模态参考）及 18 个视频服务与中转站接入
 //   （OpenRouter、火山方舟、阿里云百炼、MiniMax、硅基流动、Vidu、PixVerse、腾讯云混元、Runway、Luma、
@@ -340,16 +384,25 @@ RPHubSDK.register({
         const store = {
             getItem: (key) => (bigValues.has(key) ? bigValues.get(key) ?? null : ctx.storage.get(key)),
             setItem(key, value) {
-                if (!bigValues.has(key)) return ctx.storage.set(key, value);
-                if (bigValues.get(key) === value) return;
-                bigValues.set(key, value);
-                ctx.data.set(key, value).catch((error) => ctx.log('保存失败', key, error));
+                const serialized = String(value);
+                if (!bigValues.has(key)) return ctx.storage.set(key, serialized);
+                if (bigValues.get(key) === serialized) return;
+                bigValues.set(key, serialized);
+                try {
+                    Promise.resolve(ctx.data.set(key, serialized)).catch((error) => ctx.log('保存失败', key, error));
+                } catch (error) {
+                    ctx.log('保存失败', key, error);
+                }
             },
             removeItem(key) {
                 if (!bigValues.has(key)) return ctx.storage.remove(key);
                 if (bigValues.get(key) == null) return;
                 bigValues.set(key, null);
-                ctx.data.remove(key).catch((error) => ctx.log('保存失败', key, error));
+                try {
+                    Promise.resolve(ctx.data.remove(key)).catch((error) => ctx.log('保存失败', key, error));
+                } catch (error) {
+                    ctx.log('保存失败', key, error);
+                }
             }
         };
 

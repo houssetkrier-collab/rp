@@ -220,7 +220,8 @@ export function createExternalTransport(
 
 // Lightweight R2-compatible KV store backed by Workshop ctx.data (IndexedDB) for receipts & long task ID aliases.
 function createIndexedBucket(dataStore: DataAdapter, initial: Record<string, string>, log: (...a: unknown[]) => void) {
-  const map = new Map<string, string>(Object.entries(initial || {}));
+  const cleanEntries = Object.entries(initial || {}).filter(([, v]) => typeof v === "string");
+  const map = new Map<string, string>(cleanEntries);
   let dirty = false;
   let saving = false;
   const persist = () => {
@@ -233,7 +234,9 @@ function createIndexedBucket(dataStore: DataAdapter, initial: Record<string, str
           dirty = false;
           // Bound entries to prevent unbounded growth.
           while (map.size > 400) map.delete(map.keys().next().value!);
-          await dataStore.set(RECEIPTS_KEY, Object.fromEntries(map));
+          const snapshot: Record<string, string> = {};
+          for (const [k, v] of map) snapshot[k] = String(v);
+          await dataStore.set(RECEIPTS_KEY, snapshot);
         }
       } catch (e) {
         log("保存防重收据失败", e);
@@ -298,15 +301,20 @@ export async function createWorkshopRouter(opts: {
       const oldBlob = blobUrls.get(oldest);
       if (oldBlob) { URL.revokeObjectURL(oldBlob); blobUrls.delete(oldest); }
     }
-    const serializable: Record<string, JobRecordMeta> = {};
+    const serializable: Record<string, Record<string, unknown>> = {};
     for (const [k, v] of jobMeta) {
-      serializable[k] = {
-        ...v,
-        ...(v.videoUrl?.startsWith("blob:") ? { videoUrl: undefined } : {}),
-        ...(v.downloadUrl?.startsWith("blob:") ? { downloadUrl: undefined } : {}),
-      };
+      const entry: Record<string, unknown> = { ...v };
+      if (!v.videoUrl || v.videoUrl.startsWith("blob:")) delete entry.videoUrl;
+      if (!v.downloadUrl || v.downloadUrl.startsWith("blob:")) delete entry.downloadUrl;
+      serializable[k] = entry;
     }
-    void data.set(JOB_META_KEY, serializable).catch(e => log("保存任务元数据失败", e));
+    // Strip any nested undefined / non-finite values so RP-Hub ctx.data.set() synchronous validateData never throws.
+    const clean = JSON.parse(JSON.stringify(serializable));
+    try {
+      Promise.resolve(data.set(JOB_META_KEY, clean)).catch(e => log("保存任务元数据失败", e));
+    } catch (e) {
+      log("保存任务元数据失败", e);
+    }
   };
 
   function readConfig(): StoredConfig {
@@ -350,6 +358,16 @@ export async function createWorkshopRouter(opts: {
     if (!base || !key) return "";
     const normalized = video.matches(base) ? video.account(base) : base.replace(/\/+$/, "").toLowerCase();
     return (await sha256Hex(normalized + "\0" + key)).slice(0, 24);
+  }
+  // Legacy RP-Hub hosts without accountScope still need a deterministic non-empty native H3 scope
+  // so switching from third-party back to H3 always flags cross-provider pending submissions as mismatched.
+  async function nativeAccountScope(n: Record<string, unknown>): Promise<string> {
+    const raw = String(n.accountScope || "").trim();
+    if (raw) return raw;
+    if (!n.cardConfigured) return "";
+    const nativeBase = String(n.baseUrl || n.defaultBaseUrl || "native-h3");
+    const nativeSource = String(n.cardSource || "local");
+    return computeScope(nativeBase, "host-h3:" + nativeSource);
   }
   function redactor(secret?: string) {
     const vals = [readSyncPassword(), secret].filter((s): s is string => Boolean(s && s.length >= 4));
@@ -480,6 +498,7 @@ export async function createWorkshopRouter(opts: {
           h3BaseUrl: String(n.baseUrl || n.defaultBaseUrl || ""),
           h3Local: n.cardSource === "local",
           videoProfiles: profiles,
+          accountScope: await nativeAccountScope(n),
         });
       }
 
@@ -498,20 +517,20 @@ export async function createWorkshopRouter(opts: {
           clearConfig();
           // Also try clearing native H3 cookies if host supports it.
           const nativeRes = await rawFetch(siteOrigin + "/__h3/api/config", { method: "DELETE", credentials: "same-origin" }).catch(() => null);
-          const nativeData = nativeRes?.ok ? await nativeRes.json().catch(() => ({})) : {};
+          const nativeData = (nativeRes?.ok ? await nativeRes.json().catch(() => ({})) : {}) as Record<string, unknown>;
           return jsonResponse({
             ok: true,
             provider: "h3",
-            cardConfigured: Boolean((nativeData as Record<string, unknown>).cardConfigured),
-            cardSource: String((nativeData as Record<string, unknown>).cardSource || "none"),
-            baseUrl: String((nativeData as Record<string, unknown>).baseUrl || ""),
-            defaultBaseUrl: String((nativeData as Record<string, unknown>).defaultBaseUrl || ""),
-            serverCardConfigured: Boolean((nativeData as Record<string, unknown>).serverCardConfigured),
+            cardConfigured: Boolean(nativeData.cardConfigured),
+            cardSource: String(nativeData.cardSource || "none"),
+            baseUrl: String(nativeData.baseUrl || ""),
+            defaultBaseUrl: String(nativeData.defaultBaseUrl || ""),
+            serverCardConfigured: Boolean(nativeData.serverCardConfigured),
             runninghubConfigured: false,
             videoProfiles: {},
-            h3BaseUrl: String((nativeData as Record<string, unknown>).baseUrl || ""),
+            h3BaseUrl: String(nativeData.baseUrl || ""),
             h3Local: false,
-            accountScope: String((nativeData as Record<string, unknown>).accountScope || ""),
+            accountScope: await nativeAccountScope(nativeData),
           });
         }
         if (video.supported(body.provider)) {
@@ -580,6 +599,7 @@ export async function createWorkshopRouter(opts: {
           h3BaseUrl: String(nativeJson.baseUrl || ""),
           h3Local: nativeJson.cardSource === "local",
           videoProfiles: videoProfilesOf(nextCfg),
+          accountScope: await nativeAccountScope(nativeJson),
         });
       }
 
@@ -723,14 +743,25 @@ export async function createWorkshopRouter(opts: {
 
       // 10. POST /__h3/api/jobs
       if (method === "POST" && path === "/__h3/api/jobs") {
-        if (!managed) return rawFetch(urlObj.href, { ...init, credentials: "same-origin" });
         const body = JSON.parse(String(init?.body || "{}"));
+        const rawPreset = typeof body.preset === "string" ? body.preset.trim() : "";
+        if (!managed) {
+          // Never forward third-party presets (RunningHub rh_* or multi-platform mp_*) to native H3,
+          // and return 409 (not 400) so the client preserves its anti-double-charge pending record.
+          if (video.isPreset(rawPreset) || /^(?:rh_|mp_)/.test(rawPreset)) {
+            return errResponse(409, "video_changed", "当前已切回原生 H3 模式，不能提交或恢复第三方视频平台的任务，请切回原视频服务后再操作。");
+          }
+          return rawFetch(urlObj.href, { ...init, credentials: "same-origin" });
+        }
+        if ((external && (!video.isPreset(rawPreset) || !rawPreset.startsWith("mp_" + cfg.provider + "_"))) || (usingRH && !/^rh_/.test(rawPreset))) {
+          return errResponse(409, "video_changed", "视频配置已改变，请刷新后再次选择模型。");
+        }
         const key = typeof body.idempotencyKey === "string" && body.idempotencyKey ? body.idempotencyKey : crypto.randomUUID();
         const characterName = typeof body.characterName === "string" ? body.characterName.trim().slice(0, 96) : "";
         const payload = {
-          ...(typeof body.preset === "string" ? { preset: body.preset.trim() } : {}),
+          ...(rawPreset ? { preset: rawPreset } : {}),
           ...(typeof body.prompt === "string" ? { prompt: body.prompt.trim() } : {}),
-          ...(typeof body.seconds === "number" && body.seconds > 0 ? { seconds: body.seconds } : {}),
+          ...(typeof body.seconds === "number" && Number.isFinite(body.seconds) && body.seconds > 0 ? { seconds: body.seconds } : {}),
           ...(Array.isArray(body.images) ? { images: body.images } : {}),
           ...(Array.isArray(body.ref_videos) ? { ref_videos: body.ref_videos } : {}),
           ...(Array.isArray(body.ref_audios) ? { ref_audios: body.ref_audios } : {}),
@@ -740,16 +771,18 @@ export async function createWorkshopRouter(opts: {
           : await rh.create(activeKey, payload, key, bucket as unknown as R2Bucket);
         const currentScope = await computeScope(activeBase, activeKey);
         const displayBase = external ? external.settings.baseUrl : rh.base;
-        const storedInput = {
+        const rawSeconds = payload.seconds ?? (external ? external.settings.times[0] : rh.defaultSeconds(payload.preset));
+        const resolvedSeconds = typeof rawSeconds === "number" && Number.isFinite(rawSeconds) && rawSeconds > 0 ? rawSeconds : null;
+        const storedInput: Record<string, unknown> = {
           preset: payload.preset || "",
-          seconds: payload.seconds ?? (external ? external.settings.times[0] : rh.defaultSeconds(payload.preset)),
+          ...(resolvedSeconds !== null ? { seconds: resolvedSeconds } : {}),
         };
         jobMeta.set(String(created.job.id), {
           id: String(created.job.id),
           provider: external ? cfg.provider : "runninghub",
           preset: payload.preset || "",
           prompt: (payload.prompt || "").slice(0, 16000),
-          seconds: storedInput.seconds ?? null,
+          seconds: resolvedSeconds,
           characterName,
           accountScope: currentScope,
           baseUrl: displayBase,
@@ -848,11 +881,27 @@ export async function createWorkshopRouter(opts: {
           const currentScope = await computeScope(activeBase, activeKey);
           let urls: { videoUrl: string | null; downloadUrl: string | null } = { videoUrl: null, downloadUrl: null };
           if (job.status === "done" && job.has_video) {
-            urls = await resolveThirdPartyVideoUrl(id, directUrl, videoQueryResult, activeKey);
-            if (meta && urls.videoUrl) {
-              meta.videoUrl = urls.videoUrl;
-              meta.downloadUrl = urls.downloadUrl || urls.videoUrl;
-              persistJobMeta();
+            try {
+              urls = await resolveThirdPartyVideoUrl(id, directUrl, videoQueryResult, activeKey);
+              // Keep ephemeral blob: URLs in blobUrls Map only; only persist public https:// links in jobMeta.
+              if (meta && urls.videoUrl && !urls.videoUrl.startsWith("blob:")) {
+                meta.videoUrl = urls.videoUrl;
+                meta.downloadUrl = urls.downloadUrl && !urls.downloadUrl.startsWith("blob:")
+                  ? urls.downloadUrl
+                  : urls.videoUrl;
+                persistJobMeta();
+              }
+            } catch (mediaError) {
+              if (mediaError instanceof H3ApiError && mediaError.status === 413) {
+                job = {
+                  ...job,
+                  status: "done",
+                  has_video: false,
+                  error: "成片已生成，但视频体积超过站点转发 8 MB 上限（且该接口未开放跨域直连），请到视频平台控制台查看或下载。",
+                };
+              } else {
+                throw mediaError;
+              }
             }
           }
           return jsonResponse({

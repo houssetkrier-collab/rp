@@ -2187,6 +2187,11 @@
   const localJobs = new Map();
   const libraryJobs = new Map();
   const saveChecks = new Map();
+  const POLL_MAX_FAILURES = 6;
+  const POLL_BACKOFF_BASE_MS = 4000;
+  const POLL_BACKOFF_MAX_MS = 60_000;
+  const pollFailures = new Map();
+  const isPollStopped = (job) => Boolean(pollFailures.get(job?.id)?.stopped);
   const rendered = new Map();
   const jobActions = new Set();
   const pendingSubmissions = new Map();
@@ -2336,15 +2341,29 @@
   }
 
   const currentAccountScope = () => String(status?.accountScope || "");
+  const currentProvider = () => String(status?.provider || "h3");
+  const isThirdPartyPreset = (preset) => /^(?:rh_|mp_)/.test(String(preset || ""));
+  const isPendingThirdParty = (entry) => Boolean(
+    (entry?.provider && entry.provider !== "h3") ||
+    isThirdPartyPreset(entry?.preset || entry?.payload?.preset)
+  );
 
   function isJobAccountMismatch(job) {
-    return Boolean(!job?.persisted && job?.accountScope && status &&
-      (status.cardConfigured ? (currentAccountScope() && currentAccountScope() !== job.accountScope) : true));
+    if (!job || job.persisted || !status) return false;
+    if (thirdPartyJob(job) !== otherVideo()) return true;
+    if (job.provider && job.provider !== currentProvider()) return true;
+    if (!job.accountScope) return false;
+    if (!status.cardConfigured) return true;
+    return !currentAccountScope() || currentAccountScope() !== job.accountScope;
   }
 
   function isPendingAccountMismatch(entry) {
-    return Boolean(entry?.accountScope && status &&
-      (status.cardConfigured ? (currentAccountScope() && currentAccountScope() !== entry.accountScope) : true));
+    if (!entry || !status) return false;
+    if (isPendingThirdParty(entry) !== otherVideo()) return true;
+    if (entry.provider && entry.provider !== currentProvider()) return true;
+    if (!entry.accountScope) return false;
+    if (!status.cardConfigured) return true;
+    return !currentAccountScope() || currentAccountScope() !== entry.accountScope;
   }
 
   function isDefinitiveNonChargeError(error) {
@@ -2736,8 +2755,11 @@
       };
       if (prevScope !== currentAccountScope()) {
         stopPolling();
+        pollFailures.clear();
         invalidateUploadedRefs();
         resetDraftKey();
+      } else {
+        pollFailures.clear();
       }
       if (res.presets) applyPresets(res.presets, true);
       renderConnBox();
@@ -2770,6 +2792,7 @@
       cardInput.value = "";
       editingConn = false;
       stopPolling();
+      pollFailures.clear();
       status = {
         ...status,
         provider: res.provider || "h3",
@@ -3002,8 +3025,10 @@
   $(".tabs").addEventListener("keydown", (event) => {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
-    const tab = event.key === "Home" ? "compose" : event.key === "End" ? "library" :
-      drawerTabs[(drawerTabs.indexOf(selectedTab) + (event.key === "ArrowRight" ? 1 : 2)) % 3];
+    const count = drawerTabs.length;
+    const idx = Math.max(0, drawerTabs.indexOf(selectedTab));
+    const tab = event.key === "Home" ? drawerTabs[0] : event.key === "End" ? drawerTabs[count - 1] :
+      drawerTabs[(idx + (event.key === "ArrowRight" ? 1 : count - 1)) % count];
     selectTab(tab, true);
   });
 
@@ -3295,7 +3320,7 @@
   async function retryPendingSubmission(entry) {
     if (!entry || pendingActions.has(entry.key)) return;
     if (isPendingAccountMismatch(entry)) {
-      showNotice("该待确认提交属于其他 H3 接口或卡密，请切回原配置后再恢复。", true);
+      showNotice("该待确认提交属于其他视频服务或配置，请切回原配置后再恢复。", true);
       return;
     }
     pendingActions.add(entry.key);
@@ -3319,7 +3344,9 @@
           return;
         }
       } catch {}
-      if (!data && otherVideo()) throw new Error("未找到可恢复的平台任务，请先查官网记录，核实后再决定是否重新提交。");
+      if (!data && (otherVideo() || isPendingThirdParty(entry))) {
+        throw new Error("未找到可恢复的平台任务，请先查官网记录，核实后再决定是否重新提交。");
+      }
       if (!data) {
         data = await post("/jobs", {
           ...entry.payload,
@@ -3342,7 +3369,7 @@
       showNotice(data.replayed ? "已通过原幂等键恢复此前提交的任务（未重复扣费）。" : "任务已提交，正在后台生成。");
       schedulePoll(2500);
     } catch (error) {
-      if (isDefinitiveNonChargeError(error)) {
+      if (isDefinitiveNonChargeError(error) && !isPendingThirdParty(entry)) {
         pendingSubmissions.delete(entry.key);
         if (draftKey === entry.key) resetDraftKey();
       } else {
@@ -3506,6 +3533,7 @@
     if (!archiveAttempts) delete updated.archiveAttempts;
     if (!archivePermanentFail) delete updated.archivePermanentFail;
     localJobs.set(id, updated);
+    if (!active(updated)) pollFailures.delete(id);
     if (updated.persisted || updated.status !== "done") saveChecks.delete(id);
     else if (status?.r2Enabled && updated.hasVideo && !saveChecks.has(id)) {
       saveChecks.set(id, { count: archiveAttempts, next: Date.now() + (incomingArchiveError ? 4000 : 30_000) });
@@ -3661,14 +3689,26 @@
 
   function schedulePoll(delay = 4000) {
     const visibleLibrary = dialog.open && selectedTab === "library" && status?.r2Enabled;
+    const pollable = Array.from(localJobs.values()).filter(needsPoll);
     if (document.hidden || !status?.authenticated || pollController ||
-        (!visibleLibrary && !Array.from(localJobs.values()).some(needsPoll))) {
+        (!visibleLibrary && !pollable.length)) {
       clearTimeout(pollTimer);
       pollTimer = null;
       pollDueAt = Infinity;
       return;
     }
-    const dueAt = Date.now() + delay;
+    let effectiveDelay = delay;
+    if (!visibleLibrary && pollable.length) {
+      const now = Date.now();
+      let earliestWait = Infinity;
+      for (const job of pollable) {
+        const nextAt = active(job) ? (pollFailures.get(job.id)?.next ?? 0) : (saveChecks.get(job.id)?.next ?? 0);
+        const wait = nextAt > now ? nextAt - now : delay;
+        if (wait < earliestWait) earliestWait = wait;
+      }
+      if (Number.isFinite(earliestWait)) effectiveDelay = Math.max(delay, earliestWait);
+    }
+    const dueAt = Date.now() + effectiveDelay;
     if (pollTimer && dueAt >= pollDueAt) return;
     clearTimeout(pollTimer);
     pollDueAt = dueAt;
@@ -3676,12 +3716,12 @@
       pollTimer = null;
       pollDueAt = Infinity;
       return poll();
-    }, delay);
+    }, effectiveDelay);
   }
 
   function needsPoll(job) {
     if (isJobAccountMismatch(job)) return false;
-    return active(job) || (status?.r2Enabled && job.status === "done" && job.hasVideo && !job.persisted &&
+    return (active(job) && !isPollStopped(job)) || (status?.r2Enabled && job.status === "done" && job.hasVideo && !job.persisted &&
       !job.archivePermanentFail && !libraryJobs.has(job.id) &&
       (saveChecks.get(job.id)?.count ?? job.archiveAttempts ?? 0) < 3);
   }
@@ -3691,8 +3731,11 @@
     pollController = new AbortController();
     const signal = pollController.signal;
     try {
+      const now = Date.now();
       const pendingJobs = Array.from(localJobs.values()).filter((job) =>
-        needsPoll(job) && (active(job) || (saveChecks.get(job.id)?.next ?? 0) <= Date.now()));
+        needsPoll(job) && (active(job)
+          ? (pollFailures.get(job.id)?.next ?? 0) <= now
+          : (saveChecks.get(job.id)?.next ?? 0) <= now));
       await Promise.all(pendingJobs.map(async (job) => {
         if (jobActions.has(job.id)) return;
         const headers = job.accountScope ? { "X-H3-Account-Scope": job.accountScope } : undefined;
@@ -3746,12 +3789,26 @@
         }
         try {
           const data = await request("/jobs/" + job.id, { signal, headers });
+          pollFailures.delete(job.id);
           if (localJobs.get(job.id) === job && !jobActions.has(job.id)) updateJob(data);
         } catch (error) {
           if (error?.name === "AbortError") return;
           if (error.status === 404 && !isJobAccountMismatch(job) && localJobs.get(job.id) === job && !jobActions.has(job.id)) {
             localJobs.set(job.id, { ...job, status: "expired" });
+            pollFailures.delete(job.id);
             writeHistory();
+          } else if (localJobs.get(job.id) === job && !jobActions.has(job.id)) {
+            const prev = pollFailures.get(job.id);
+            const terminal = error.status === 401 || error.status === 403 || error.code === "h3_account_mismatch";
+            const count = terminal ? POLL_MAX_FAILURES : (prev?.count || 0) + 1;
+            const stopped = terminal || count >= POLL_MAX_FAILURES;
+            const backoff = Math.min(POLL_BACKOFF_MAX_MS, POLL_BACKOFF_BASE_MS * Math.pow(2, count));
+            pollFailures.set(job.id, {
+              count,
+              next: stopped ? Infinity : Date.now() + backoff,
+              error: error?.message || "查询失败",
+              stopped
+            });
           }
         }
       }));
@@ -3777,6 +3834,7 @@
       return;
     }
     if (!status.authenticated) return;
+    pollFailures.clear();
     for (const job of localJobs.values()) {
       if (job.status === "done" && job.hasVideo && !job.persisted && !job.archivePermanentFail && !isJobAccountMismatch(job)) {
         job.archiveAttempts = 0;
@@ -6118,6 +6176,7 @@
           key,
           kind: "create",
           state: "submitting",
+          provider: currentProvider(),
           accountScope,
           baseUrl: status?.baseUrl || "",
           fingerprint,
@@ -6573,6 +6632,7 @@
             key: crypto.randomUUID(),
             kind: "upscale",
             state: "submitting",
+            provider: currentProvider(),
             accountScope,
             baseUrl: status?.baseUrl || "",
             fingerprint: fp,
@@ -6676,13 +6736,15 @@
     meta.append(element("h3", "", name));
     if (job.characterName) meta.append(element("span", "char-tag", job.characterName));
     const accountMismatch = isJobAccountMismatch(job);
+    const pollFail = active(job) && !accountMismatch ? pollFailures.get(job.id) : null;
     const archiveFailed = Boolean(!job.persisted && job.status === "done" && job.archiveState === "failed");
     const labels = { pending: "排队中", running: "生成中", done: "已完成", failed: "失败", cancelled: "已取消", expired: "已过期" };
     const stateText = job.persisted ? "已存 R2"
       : accountMismatch ? "其他配置"
+      : pollFail?.stopped ? "查询中断"
       : archiveFailed ? "归档失败"
       : labels[job.status] || "状态未知";
-    const stateClass = (job.status === "failed" || archiveFailed) ? "state error"
+    const stateClass = (job.status === "failed" || archiveFailed || pollFail?.stopped) ? "state error"
       : (job.persisted || (job.status === "done" && !accountMismatch)) ? "state ok" : "state";
     heading.append(meta, element("span", stateClass, stateText));
     card.append(heading);
@@ -6705,7 +6767,12 @@
       card.append(element("p", "hint", "该任务属于其他 H3 接口/卡密" + (job.baseUrl ? "（" + shortHost(job.baseUrl) + "）" : "") + "，请切回原配置后查询、取消或归档。"));
     }
     if (job.progress && active(job)) card.append(element("p", "hint", job.progress));
-    if (job.error && job.status === "failed") card.append(element("p", "error-text", job.error));
+    if (pollFail?.stopped) {
+      card.append(element("p", "error-text", "进度查询已暂停（" + pollFail.error + "），请点击重试查询或到平台核对。"));
+    } else if (pollFail) {
+      card.append(element("p", "error-text", "查询进度失败（第 " + pollFail.count + " 次：" + pollFail.error + "），将退避重试。"));
+    }
+    if (job.error && (job.status === "failed" || (job.status === "done" && !job.hasVideo))) card.append(element("p", "error-text", job.error));
     if (!job.persisted && job.archiveError) card.append(element("p", "error-text", "R2 归档失败：" + job.archiveError));
     if (job.hasVideo && !accountMismatch) {
       const video = document.createElement("video");
@@ -6758,6 +6825,13 @@
         else renderLibrary();
       }, "next-part");
       if (findUpscalePreset()) actionButton("超分", "", () => runJobAction(job, "upscale"));
+    }
+    if (pollFail) {
+      actionButton(pollFail.stopped ? "重试查询" : "立即重试", "soft", () => {
+        pollFailures.delete(job.id);
+        renderLibrary();
+        schedulePoll(0);
+      }, "retry-poll");
     }
     if (active(job) && !thirdPartyJob(job)) actionButton("取消", "danger", () => runJobAction(job, "cancel"), "cancel", accountMismatch);
     actionButton("再来一条", "", (button) => recompose(job, button));
@@ -6832,8 +6906,8 @@
     for (const job of sorted) {
       const label = allPresets.find((item) => item.name === job.preset)?.label;
       const hasNextSegment = job.status === "done" && job.hasVideo && Boolean(nextSeriesSegment(job, drafts));
-      const key = JSON.stringify([job, label, jobActions.has(job.id), status?.r2Enabled, currentAccountScope(),
-        Boolean(status?.cardConfigured), findUpscalePreset()?.name, batchMode, batchDeleting, hasNextSegment]);
+      const key = JSON.stringify([job, label, jobActions.has(job.id), status?.r2Enabled, currentAccountScope(), currentProvider(),
+        pollFailures.get(job.id) || null, Boolean(status?.cardConfigured), findUpscalePreset()?.name, batchMode, batchDeleting, hasNextSegment]);
       let item = rendered.get(job.id);
       if (!item || item.key !== key) {
         const node = jobCard(job, hasNextSegment);

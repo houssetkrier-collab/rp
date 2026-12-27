@@ -2935,7 +2935,9 @@ async function h3(request, env, ctx, url) {
             }
             const characterName = cleanH3Character(body.characterName || '');
             const payload = buildH3JobPayload(body);
-            if (!external && video.isPreset(payload.preset || "")) return errorReply(409, "video_changed", "视频配置已改变，请刷新后再次选择模型。");
+            if ((!external && video.isPreset(payload.preset || "")) || (!usingRH && /^rh_/.test(payload.preset || ""))) {
+                return errorReply(409, "video_changed", "视频配置已改变，请刷新后再次选择模型。");
+            }
             const created = external ? await video.create(base, runtimeCard, payload, key || crypto.randomUUID(), bucket) : base === rh.base
                 ? await rh.create(requireH3Card(runtimeCard), payload, key || crypto.randomUUID(), bucket)
                 : await createH3Job(base, requireH3Card(runtimeCard), payload, key || crypto.randomUUID());
